@@ -10,6 +10,7 @@ router.use("/bookings", require("../modules/bookings/routes"));
 router.use("/payments", require("../modules/payments/routes"));
 router.use("/users", require("../modules/users/routes"));
 router.use("/reviews", require("../modules/reviews/routes"));
+router.use("/ai", require("../modules/ai/routes"));
 router.use("/analytics", require("../modules/analytics/routes"));
 router.use("/notifications", require("../modules/notifications/routes"));
 
