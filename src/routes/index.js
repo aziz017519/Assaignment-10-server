@@ -6,6 +6,8 @@ const router = express.Router();
 // Mount modules (added phase by phase)
 router.use("/categories", require("../modules/categories/routes"));
 router.use("/packages", require("../modules/packages/routes"));
+router.use("/bookings", require("../modules/bookings/routes"));
+router.use("/notifications", require("../modules/notifications/routes"));
 
 // Lightweight API status (no auth)
 router.get("/health", async (req, res) => {

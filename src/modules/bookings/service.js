@@ -1,0 +1,296 @@
+const { ObjectId } = require("mongodb");
+const { collection, COLLECTIONS } = require("../../config/db");
+const AppError = require("../../utils/AppError");
+
+/**
+ * Allowed status transitions.
+ * Manager drives the event pipeline strictly sequentially; customer may only
+ * cancel while Pending. Nothing may skip stages or go backwards.
+ */
+const TRANSITIONS = {
+  Pending: { Confirmed: ["manager"], Rejected: ["manager"], Cancelled: ["customer"] },
+  Confirmed: { Preparation: ["manager"] },
+  Preparation: { "In Progress": ["manager"] },
+  "In Progress": { Completed: ["manager"] },
+  Completed: {},
+  Rejected: {},
+  Cancelled: {},
+};
+
+const EVENT_STATUSES = ["Confirmed", "Preparation", "In Progress", "Completed"];
+
+function present(doc) {
+  if (!doc) return doc;
+  const { _id, ...rest } = doc;
+  return {
+    id: String(_id),
+    ...rest,
+    // Pay-after-service model: show "Awaiting Payment" instead of "Unpaid" once completed
+    paymentStatusLabel:
+      rest.status === "Completed" && rest.paymentStatus === "Unpaid" ? "Awaiting Payment" : rest.paymentStatus,
+  };
+}
+
+function toObjectId(id) {
+  return ObjectId.isValid(id) ? new ObjectId(id) : id;
+}
+
+/* ------------------------------ Notifications ---------------------------- */
+
+async function createNotification(userId, type, title, message, bookingId = null) {
+  const notifications = await collection(COLLECTIONS.NOTIFICATION);
+  await notifications.insertOne({
+    userId: String(userId),
+    type,
+    title,
+    message,
+    bookingId: bookingId ? String(bookingId) : null,
+    read: false,
+    createdAt: new Date(),
+  });
+}
+
+/* -------------------------------- Creation ------------------------------ */
+
+/**
+ * Customer creates a booking. Total is ALWAYS calculated on the server from
+ * the package stored in the database — any price sent by the client is ignored.
+ */
+async function createBooking(customer, input) {
+  const packages = await collection(COLLECTIONS.PACKAGE);
+  const pkg = await packages.findOne({ _id: toObjectId(input.packageId) });
+
+  if (!pkg || pkg.deleted || pkg.status !== "published") {
+    throw new AppError("Package not found or not available for booking", 404);
+  }
+
+  if (input.guestCount < pkg.minGuests) {
+    throw new AppError(
+      `Guest count must be at least the package minimum of ${pkg.minGuests} guests.`,
+      400
+    );
+  }
+
+  const totalAmount = Number((pkg.pricePerPerson * input.guestCount).toFixed(2));
+
+  const doc = {
+    customerId: String(customer.id),
+    customerName: customer.name || "",
+    customerEmail: customer.email || "",
+    packageId: String(pkg._id),
+    managerId: String(pkg.managerId),
+    // SNAPSHOT of the package at booking time (history survives edits/deletes)
+    packageSnapshot: {
+      name: pkg.name,
+      pricePerPerson: pkg.pricePerPerson,
+      minGuests: pkg.minGuests,
+      categoryName: pkg.categoryName || "",
+      menuItems: (pkg.menuItems || []).map((m) => ({ ...m })),
+      image: pkg.image || "",
+    },
+    eventType: input.eventType,
+    eventDate: new Date(input.eventDate),
+    location: input.location,
+    guestCount: input.guestCount,
+    specialInstructions: input.specialInstructions || "",
+    totalAmount,
+    status: "Pending",
+    paymentStatus: "Unpaid",
+    reported: null,
+    createdAt: new Date(),
+    updatedAt: new Date(),
+  };
+
+  const bookings = await collection(COLLECTIONS.BOOKING);
+  const result = await bookings.insertOne(doc);
+
+  // Notify the manager of the new request
+  if (doc.managerId) {
+    await createNotification(
+      doc.managerId,
+      "booking_created",
+      "New booking request",
+      `${customer.name || "A customer"} requested "${pkg.name}" for ${input.guestCount} guests on ${doc.eventDate.toDateString()}.`,
+      result.insertedId
+    );
+  }
+
+  return present({ _id: result.insertedId, ...doc });
+}
+
+/* -------------------------------- Reads --------------------------------- */
+
+async function getBookingById(id, user) {
+  const bookings = await collection(COLLECTIONS.BOOKING);
+  const doc = await bookings.findOne({ _id: toObjectId(id) });
+  if (!doc) throw new AppError("Booking not found", 404);
+  assertAccess(doc, user);
+  return doc;
+}
+
+/** Ownership enforcement: customer sees own, manager sees own packages' bookings, admin sees all. */
+function assertAccess(doc, user) {
+  if (user.role === "admin") return;
+  if (user.role === "customer") {
+    if (String(doc.customerId) !== String(user.id)) {
+      throw new AppError("You do not have access to this booking.", 403);
+    }
+    return;
+  }
+  if (user.role === "manager") {
+    if (String(doc.managerId) !== String(user.id)) {
+      throw new AppError("You do not have access to this booking.", 403);
+    }
+    return;
+  }
+  throw new AppError("You do not have access to this booking.", 403);
+}
+
+async function listBookings(user, query) {
+  const bookings = await collection(COLLECTIONS.BOOKING);
+  const filter = buildFilter(user, query);
+
+  const page = query.page;
+  const limit = query.limit;
+  const [data, total] = await Promise.all([
+    bookings.find(filter).sort({ createdAt: -1 }).skip((page - 1) * limit).limit(limit).toArray(),
+    bookings.countDocuments(filter),
+  ]);
+
+  return { data: data.map(present), total, page, totalPages: Math.max(1, Math.ceil(total / limit)) };
+}
+
+function buildFilter(user, query) {
+  const filter = {};
+
+  // Role scoping — enforced in the query itself so cross-user data can never leak
+  if (user.role === "customer") filter.customerId = String(user.id);
+  else if (user.role === "manager") filter.managerId = String(user.id);
+  // admin: no scope filter
+
+  if (query.status) filter.status = query.status;
+  if (query.paymentStatus) filter.paymentStatus = query.paymentStatus;
+  if (query.managerId && user.role === "admin") filter.managerId = String(query.managerId);
+  if (query.eventDate) filter.eventDate = new Date(query.eventDate);
+  if (query.search) {
+    const safe = query.search.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    filter.customerName = { $regex: safe, $options: "i" };
+  }
+
+  return filter;
+}
+
+/** Manager/admin events list: bookings in the active event pipeline. */
+async function listEvents(user, query = {}) {
+  const bookings = await collection(COLLECTIONS.BOOKING);
+  const filter = buildFilter(user, { ...query, status: { $in: EVENT_STATUSES } });
+  const page = query.page || 1;
+  const limit = query.limit || 50;
+
+  const [data, total] = await Promise.all([
+    bookings.find(filter).sort({ eventDate: 1 }).skip((page - 1) * limit).limit(limit).toArray(),
+    bookings.countDocuments(filter),
+  ]);
+  return { data: data.map(present), total, page, totalPages: Math.max(1, Math.ceil(total / limit)) };
+}
+
+/* ------------------------------ Status flow ----------------------------- */
+
+async function updateStatus(id, user, newStatus) {
+  const bookings = await collection(COLLECTIONS.BOOKING);
+  const doc = await bookings.findOne({ _id: toObjectId(id) });
+  if (!doc) throw new AppError("Booking not found", 404);
+
+  assertAccess(doc, user);
+
+  // Who is allowed to make this transition?
+  const actorRole =
+    user.role === "admin"
+      ? // Admins may act like the manager of the booking (except customer cancel)
+        newStatus === "Cancelled"
+        ? String(doc.customerId) === String(user.id)
+          ? "customer"
+          : null
+        : "manager"
+      : user.role;
+
+  const allowedRoles = (TRANSITIONS[doc.status] || {})[newStatus];
+  if (!allowedRoles) {
+    throw new AppError(
+      `Cannot change status from "${doc.status}" to "${newStatus}".`,
+      400
+    );
+  }
+  if (!allowedRoles.includes(actorRole)) {
+    throw new AppError(
+      allowedRoles.includes("customer")
+        ? "Only the booking customer can cancel a pending booking."
+        : "Only the package manager can update the event progress.",
+      403
+    );
+  }
+
+  const updated = await bookings.findOneAndUpdate(
+    { _id: toObjectId(id) },
+    { $set: { status: newStatus, updatedAt: new Date() } },
+    { returnDocument: "after" }
+  );
+
+  // Notifications to both parties
+  const messages = {
+    Confirmed: ["Booking confirmed", "Your booking has been confirmed by the manager. We look forward to serving you!"],
+    Rejected: ["Booking rejected", "Unfortunately the manager could not accept your booking."],
+    Cancelled: ["Booking cancelled", "Your booking has been cancelled."],
+    Preparation: ["Event preparation started", "The team has started preparing for your event."],
+    "In Progress": ["Event in progress", "Your event is now in progress. Enjoy!"],
+    Completed: ["Event completed", "Your event has been completed. Thank you for choosing CaterPro!"],
+  };
+  const [title, message] = messages[newStatus] || ["Booking updated", `Booking status is now ${newStatus}.`];
+
+  await createNotification(doc.customerId, "booking_status", title, message, doc._id);
+  if (doc.managerId && String(doc.managerId) !== String(doc.customerId)) {
+    await createNotification(
+      doc.managerId,
+      "booking_status",
+      `Booking ${newStatus.toLowerCase()}`,
+      `Booking for ${doc.customerName || "a customer"} (${doc.packageSnapshot?.name || "package"}) is now ${newStatus}.`,
+      doc._id
+    );
+  }
+
+  return present(updated);
+}
+
+/** Admin flags a booking as reported/needs review. */
+async function reportBooking(id, user, reason) {
+  const bookings = await collection(COLLECTIONS.BOOKING);
+  const doc = await bookings.findOne({ _id: toObjectId(id) });
+  if (!doc) throw new AppError("Booking not found", 404);
+
+  const updated = await bookings.findOneAndUpdate(
+    { _id: toObjectId(id) },
+    {
+      $set: {
+        reported: { reason, reportedBy: String(user.id), reportedAt: new Date() },
+        updatedAt: new Date(),
+      },
+    },
+    { returnDocument: "after" }
+  );
+  return present(updated);
+}
+
+module.exports = {
+  createBooking,
+  getBookingById,
+  listBookings,
+  listEvents,
+  updateStatus,
+  reportBooking,
+  assertAccess,
+  createNotification,
+  present,
+  toObjectId,
+  TRANSITIONS,
+  EVENT_STATUSES,
+};
