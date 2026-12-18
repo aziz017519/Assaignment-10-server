@@ -40,6 +40,35 @@ exports.listMine = async (req, res, next) => {
   }
 };
 
+/* ----------------------------- Public reads ----------------------------- */
+
+exports.list = async (req, res, next) => {
+  try {
+    const data = await service.listPublicPackages(req.query);
+    return ok(res, data, "Packages fetched");
+  } catch (err) {
+    return next(err);
+  }
+};
+
+exports.featured = async (req, res, next) => {
+  try {
+    const data = await service.listFeaturedPackages();
+    return ok(res, data, "Featured packages fetched");
+  } catch (err) {
+    return next(err);
+  }
+};
+
+exports.getById = async (req, res, next) => {
+  try {
+    const data = await service.getPackageById(req.params.id, req.user || null);
+    return ok(res, data, "Package fetched");
+  } catch (err) {
+    return next(err);
+  }
+};
+
 /* ------------------------------- Admin ---------------------------------- */
 
 exports.listAll = async (req, res, next) => {
