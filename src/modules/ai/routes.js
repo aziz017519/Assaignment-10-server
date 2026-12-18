@@ -1,5 +1,5 @@
 const router = require("express").Router();
-const rateLimit = require("express-rate-limit");
+const { rateLimit } = require("express-rate-limit");
 const controller = require("./controller");
 const validate = require("../../middlewares/validate");
 const { chatSchema } = require("./schemas");
