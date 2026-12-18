@@ -1,18 +1,28 @@
-const express = require("express");
-const cors = require("cors");
-require("dotenv").config();
+const createApp = require("./src/app");
+const env = require("./src/config/env");
+const { getDb } = require("./src/config/db");
+const { ensureIndexes } = require("./src/utils/ensureIndexes");
 
-const app = express();
+const app = createApp();
 
-app.use(cors());
-app.use(express.json());
+async function start() {
+  try {
+    await getDb();
+    await ensureIndexes();
+    console.log("Connected to MongoDB, indexes ensured.");
+  } catch (err) {
+    console.error("MongoDB connection failed:", err.message);
+    // In serverless (Vercel) we still export the app; locally we exit loudly.
+    if (env.NODE_ENV !== "production") process.exit(1);
+  }
 
-app.get("/", (req, res) => {
-  res.send("CaterPro Server is running!");
-});
+  app.listen(env.PORT, () => {
+    console.log(`CaterPro server running on port ${env.PORT} (${env.NODE_ENV})`);
+  });
+}
 
-const PORT = process.env.PORT || 5000;
+if (require.main === module) {
+  start();
+}
 
-app.listen(PORT, () => {
-  console.log(`CaterPro server running on port ${PORT}`);
-});
+module.exports = app;
