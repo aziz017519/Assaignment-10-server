@@ -39,14 +39,9 @@ async function ensureIndexes() {
     bookings.createIndex({ packageId: 1 }),
 
     // Payments: unique transactionId, prevent parallel payments per booking
+    // (activeBookingKey exists only while a Pending/Succeeded transaction holds the slot)
     payments.createIndex({ transactionId: 1 }, { unique: true }),
-    payments.createIndex(
-      { bookingId: 1 },
-      {
-        unique: true,
-        partialFilterExpression: { status: { $in: ["Pending", "Succeeded"] } },
-      }
-    ),
+    payments.createIndex({ activeBookingKey: 1 }, { unique: true, sparse: true }),
     payments.createIndex({ customerId: 1, createdAt: -1 }),
     payments.createIndex({ status: 1 }),
     payments.createIndex({ stripeSessionId: 1 }, { sparse: true }),
