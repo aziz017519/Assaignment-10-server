@@ -8,6 +8,7 @@ router.use("/categories", require("../modules/categories/routes"));
 router.use("/packages", require("../modules/packages/routes"));
 router.use("/bookings", require("../modules/bookings/routes"));
 router.use("/payments", require("../modules/payments/routes"));
+router.use("/users", require("../modules/users/routes"));
 router.use("/notifications", require("../modules/notifications/routes"));
 
 // Lightweight API status (no auth)
