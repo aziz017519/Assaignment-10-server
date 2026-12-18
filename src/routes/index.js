@@ -4,6 +4,7 @@ const { getDb } = require("../config/db");
 const router = express.Router();
 
 // Mount modules (added phase by phase)
+router.use("/categories", require("../modules/categories/routes"));
 
 // Lightweight API status (no auth)
 router.get("/health", async (req, res) => {
