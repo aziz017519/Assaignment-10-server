@@ -8,12 +8,16 @@ async function getCollection() {
 /** All categories, newest first (public). */
 async function listCategories() {
   const categories = await getCollection();
-  return categories.find({}, { projection: { _id: 1, name: 1, description: 1, image: 1, icon: 1 } }).sort({ name: 1 }).toArray();
+  const docs = await categories.find({}, { projection: { _id: 1, name: 1, description: 1, image: 1, icon: 1 } }).sort({ name: 1 }).toArray();
+  return docs.map(({ _id, ...rest }) => ({ id: String(_id), ...rest }));
 }
 
 async function getCategoryById(id) {
   const categories = await getCollection();
-  return categories.findOne({ _id: new (require("mongodb").ObjectId)(id) });
+  const doc = await categories.findOne({ _id: new (require("mongodb").ObjectId)(id) });
+  if (!doc) return null;
+  const { _id, ...rest } = doc;
+  return { id: String(_id), ...rest };
 }
 
 async function createCategory(data) {
@@ -23,7 +27,8 @@ async function createCategory(data) {
 
   const doc = { ...data, createdAt: new Date(), updatedAt: new Date() };
   const result = await categories.insertOne(doc);
-  return { _id: result.insertedId, ...doc };
+  const { _id, ...rest } = doc;
+  return { id: String(result.insertedId), ...rest };
 }
 
 async function updateCategory(id, data) {
@@ -41,7 +46,8 @@ async function updateCategory(id, data) {
     { returnDocument: "after" }
   );
   if (!result) throw new AppError("Category not found", 404);
-  return result;
+  const { _id, ...rest } = result;
+  return { id: String(_id), ...rest };
 }
 
 async function deleteCategory(id) {

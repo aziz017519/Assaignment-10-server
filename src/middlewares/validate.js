@@ -11,7 +11,15 @@ function validate(schema, options = {}) {
   const source = options.source || "body";
   return (req, res, next) => {
     try {
-      req[source] = schema.parse(req[source]);
+      const parsed = schema.parse(req[source]);
+      // Express 5 defines req.query/req.params as getters — define our own
+      // instance property so the parsed (typed) value actually sticks.
+      Object.defineProperty(req, source, {
+        value: parsed,
+        writable: true,
+        configurable: true,
+        enumerable: true,
+      });
       return next();
     } catch (err) {
       if (err instanceof ZodError) {

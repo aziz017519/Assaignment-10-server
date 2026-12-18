@@ -7,7 +7,8 @@
     "start": "node index.js",
     "dev": "nodemon index.js",
     "dev:test": "node scripts/dev-server.js",
-    "seed": "node src/seed/seed.js"
+    "seed": "node src/seed/seed.js",
+    "test:flows": "node scripts/test-flows.js"
   },
   "keywords": [],
   "author": "",
