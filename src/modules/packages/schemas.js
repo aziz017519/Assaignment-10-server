@@ -36,10 +36,14 @@ const createPackageSchema = z.object({
   status: z.enum(["published", "hidden"]).optional().default("published"),
 });
 
-const updatePackageSchema = createPackageSchema.partial().refine(
-  (obj) => Object.keys(obj).length > 0,
-  { message: "Provide at least one field to update" }
-);
+// `featured` is admin/manager-controlled (home page "Featured" section)
+const updatePackageSchema = createPackageSchema
+  .partial()
+  .extend({ featured: z.boolean().optional() })
+  .refine(
+    (obj) => Object.keys(obj).length > 0,
+    { message: "Provide at least one field to update" }
+  );
 
 const idParamSchema = z.object({ id: objectId });
 

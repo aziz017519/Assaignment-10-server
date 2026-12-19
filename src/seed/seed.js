@@ -3,7 +3,8 @@
  * Creates:
  *   1. the first admin (from SEED_ADMIN_* env vars, defaults provided)
  *   2. default categories (Wedding, Corporate, Birthday, Outdoor, Family Gathering)
- *   3. sample published packages for demo
+ *   3. sample published packages for demo (with images, menu items, prices)
+ *   4. sample testimonials (reviews) for the home page
  *
  * Idempotent: safe to run multiple times.
  */
@@ -81,6 +82,7 @@ async function seedPackages(packages, categories, admin) {
     {
       categoryName: "Wedding",
       name: "Royal Wedding Feast",
+      image: "https://images.unsplash.com/photo-1519225421980-715cb0215aed?auto=format&fit=crop&w=900&q=80",
       description:
         "A premium five-course wedding menu with live cooking stations, elegant table service and a dedicated event captain. Perfect for 100+ guest celebrations.",
       pricePerPerson: 85,
@@ -98,6 +100,7 @@ async function seedPackages(packages, categories, admin) {
     {
       categoryName: "Corporate",
       name: "Corporate Lunch Box",
+      image: "https://images.unsplash.com/photo-1555244162-803834f70033?auto=format&fit=crop&w=900&q=80",
       description:
         "Individually packaged gourmet lunch boxes delivered to your office. Includes a main, side, dessert and beverage — ideal for meetings and conferences.",
       pricePerPerson: 25,
@@ -114,6 +117,7 @@ async function seedPackages(packages, categories, admin) {
     {
       categoryName: "Birthday",
       name: "Kids Birthday Bash",
+      image: "https://images.unsplash.com/photo-1464349095431-e9a21285b5f3?auto=format&fit=crop&w=900&q=80",
       description:
         "A colourful party package with kid-favourite dishes, themed table setup and a dessert bar that will light up any birthday celebration.",
       pricePerPerson: 35,
@@ -130,6 +134,7 @@ async function seedPackages(packages, categories, admin) {
     {
       categoryName: "Outdoor",
       name: "Backyard BBQ Deluxe",
+      image: "https://images.unsplash.com/photo-1555939594-58d7cb561ad1?auto=format&fit=crop&w=900&q=80",
       description:
         "Smokehouse-style BBQ for outdoor events: grilled meats, hearty sides and a chef on-site tending the grill all day.",
       pricePerPerson: 45,
@@ -147,6 +152,7 @@ async function seedPackages(packages, categories, admin) {
     {
       categoryName: "Family Gathering",
       name: "Family Reunion Table",
+      image: "https://images.unsplash.com/photo-1543353071-873f17a7a088?auto=format&fit=crop&w=900&q=80",
       description:
         "Generous family-style platters meant for sharing — comfort food that brings everyone to the table.",
       pricePerPerson: 30,
@@ -164,9 +170,13 @@ async function seedPackages(packages, categories, admin) {
   ];
 
   let count = 0;
+  const created = [];
   for (const sample of samples) {
     const existing = await packages.findOne({ name: sample.name });
-    if (existing) continue;
+    if (existing) {
+      created.push(existing);
+      continue;
+    }
 
     const category = categories.find((c) => c.name === sample.categoryName);
     if (!category) continue;
@@ -176,8 +186,8 @@ async function seedPackages(packages, categories, admin) {
       description: sample.description,
       categoryId: String(category._id),
       categoryName: category.name,
-      image: "",
-      images: [],
+      image: sample.image || "",
+      images: sample.image ? [sample.image] : [],
       pricePerPerson: sample.pricePerPerson,
       minGuests: sample.minGuests,
       menuItems: sample.menuItems.map((m, i) => ({ id: `item_seed_${i}`, image: "", ...m })),
@@ -191,9 +201,66 @@ async function seedPackages(packages, categories, admin) {
       createdAt: new Date(),
       updatedAt: new Date(),
     };
-    await packages.insertOne(doc);
+    const result = await packages.insertOne(doc);
+    created.push({ _id: result.insertedId, ...doc });
     count++;
     console.log(`• Package created: ${sample.name}`);
+  }
+  return created;
+}
+
+/**
+ * Sample testimonials so the home page Testimonials section renders real
+ * backend data. Idempotent via the unique bookingId index (one per review).
+ */
+async function seedReviews(reviews, packages) {
+  const samples = [
+    {
+      bookingId: "seed_review_1",
+      customerName: "Nusrat & Farhan",
+      rating: 5,
+      comment:
+        "The wedding buffet was flawless — 320 guests, zero complaints, and the dessert table had people queuing for seconds.",
+    },
+    {
+      bookingId: "seed_review_2",
+      customerName: "Rakib Hasan",
+      rating: 5,
+      comment:
+        "We book CaterPro for every quarterly town hall. Invoicing is clean and the food arrives hot, every single time.",
+    },
+    {
+      bookingId: "seed_review_3",
+      customerName: "Sadia Rahman",
+      rating: 4,
+      comment:
+        "Booked a birthday package for my daughter's 7th. The live counter was a hit and the manager kept me updated all week.",
+    },
+  ];
+
+  let count = 0;
+  for (const [i, sample] of samples.entries()) {
+    const existing = await reviews.findOne({ bookingId: sample.bookingId });
+    if (existing) continue;
+    // Tie each review to one of the seeded packages (round-robin).
+    const pkg = packages[i % packages.length];
+    if (!pkg) continue;
+
+    const doc = {
+      bookingId: sample.bookingId,
+      packageId: String(pkg._id),
+      packageName: pkg.name,
+      managerId: String(pkg.managerId || ""),
+      customerId: `seed_customer_${i + 1}`,
+      customerName: sample.customerName,
+      rating: sample.rating,
+      comment: sample.comment,
+      featured: true,
+      createdAt: new Date(Date.now() - (i + 1) * 86_400_000),
+    };
+    await reviews.insertOne(doc);
+    count++;
+    console.log(`• Review created for ${pkg.name} (${sample.customerName})`);
   }
   return count;
 }
@@ -206,12 +273,16 @@ async function main() {
   const users = await collection(COLLECTIONS.USER);
   const categories = await collection(COLLECTIONS.CATEGORY);
   const packages = await collection(COLLECTIONS.PACKAGE);
+  const reviews = await collection(COLLECTIONS.REVIEW);
 
   const admin = await seedAdmin(users);
   const cats = await seedCategories(categories);
-  const pkgCount = await seedPackages(packages, cats, admin);
+  const pkgs = await seedPackages(packages, cats, admin);
+  const reviewCount = await seedReviews(reviews, pkgs);
 
-  console.log(`Done. Categories: ${cats.length}, packages created: ${pkgCount}.`);
+  console.log(
+    `Done. Categories: ${cats.length}, packages created: ${pkgs.length}, reviews created: ${reviewCount}.`
+  );
   process.exit(0);
 }
 

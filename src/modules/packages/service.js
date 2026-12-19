@@ -173,19 +173,47 @@ async function listPublicPackages(query) {
   };
 }
 
-async function listFeaturedPackages(limit = 8) {
+/**
+ * Public "Featured" selection for the home page:
+ *  1. published, non-deleted, non-archived packages flagged featured,
+ *     ranked by booking count desc, then createdAt desc, up to `limit`;
+ *  2. if fewer than `limit` are flagged, fill with the latest published
+ *     packages so the section is never empty while packages exist.
+ */
+async function listFeaturedPackages(limit = 6) {
   const pkgs = await pkgCollection();
-  const filter = { deleted: { $ne: true }, status: "published", featured: true };
-  let data = await pkgs.find(filter).sort({ createdAt: -1 }).limit(limit).toArray();
-  if (data.length === 0) {
-    // fallback: newest published packages
-    data = await pkgs
-      .find({ deleted: { $ne: true }, status: "published" })
-      .sort({ createdAt: -1 })
-      .limit(limit)
-      .toArray();
-  }
-  return data.map(present);
+  const base = { deleted: { $ne: true }, archived: { $ne: true }, status: "published" };
+
+  // Popularity ranking: bookings per package.
+  const bookings = await collection(COLLECTIONS.BOOKING);
+  const counts = await bookings
+    .aggregate([{ $group: { _id: "$packageId", count: { $sum: 1 } } }])
+    .toArray();
+  const bookingCount = new Map(counts.map((c) => [String(c._id), c.count]));
+
+  const byPopularity = (a, b) => {
+    const diff =
+      (bookingCount.get(String(b._id)) ?? 0) - (bookingCount.get(String(a._id)) ?? 0);
+    if (diff !== 0) return diff;
+    return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
+  };
+
+  const featured = (
+    await pkgs.find({ ...base, featured: true }).toArray()
+  )
+    .sort(byPopularity)
+    .slice(0, limit);
+
+  if (featured.length >= limit) return featured.map(present);
+
+  // Fallback: top up with the latest published packages.
+  const fill = await pkgs
+    .find({ ...base, _id: { $nin: featured.map((p) => p._id) } })
+    .sort({ createdAt: -1 })
+    .limit(limit - featured.length)
+    .toArray();
+
+  return [...featured, ...fill].map(present);
 }
 
 /** Public package detail, joined with manager business info. */
