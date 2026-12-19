@@ -52,6 +52,7 @@ const COLLECTIONS = {
   REVIEW: "reviews",
   CONTACT: "contacts",
   NEWSLETTER: "newsletter",
+  ACCOUNT: "account", // Better Auth credential store (email/password sign-in)
 };
 
 module.exports = { getDb, getClient, collection, COLLECTIONS };

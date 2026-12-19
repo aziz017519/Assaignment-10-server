@@ -114,8 +114,10 @@ async function listOwnPackages(managerId, query = {}) {
   const filter = { managerId: String(managerId), deleted: { $ne: true } };
   if (query.status) filter.status = query.status;
 
-  const page = query.page || 1;
-  const limit = query.limit || 50;
+  // Query params arrive as strings when no validation middleware runs —
+  // coerce before handing them to the Mongo cursor.
+  const page = Math.max(1, Number.parseInt(query.page, 10) || 1);
+  const limit = Math.min(100, Math.max(1, Number.parseInt(query.limit, 10) || 50));
   const [data, total] = await Promise.all([
     pkgs.find(filter).sort({ createdAt: -1 }).skip((page - 1) * limit).limit(limit).toArray(),
     pkgs.countDocuments(filter),
@@ -264,8 +266,9 @@ async function listAllPackages(query) {
     else filter.categoryName = query.category;
   }
 
-  const page = query.page || 1;
-  const limit = query.limit || 10;
+  // Coerce pagination params (query strings are strings until validated).
+  const page = Math.max(1, Number.parseInt(query.page, 10) || 1);
+  const limit = Math.min(100, Math.max(1, Number.parseInt(query.limit, 10) || 10));
   const [data, total] = await Promise.all([
     pkgs.find(filter).sort({ createdAt: -1 }).skip((page - 1) * limit).limit(limit).toArray(),
     pkgs.countDocuments(filter),

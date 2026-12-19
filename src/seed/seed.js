@@ -26,7 +26,42 @@ function hashPassword(password, salt) {
   return `${s}$${hash}`;
 }
 
-async function seedAdmin(users) {
+/**
+ * Better Auth stores email/password credentials in the `account` collection
+ * (providerId "credential") using node:crypto scrypt — N=16384, r=16, p=1,
+ * dkLen=64, hex salt:hex key. Matches @better-auth/utils/password exactly.
+ */
+async function hashForBetterAuth(password) {
+  const salt = crypto.randomBytes(16).toString("hex");
+  const key = await new Promise((resolve, reject) => {
+    crypto.scrypt(
+      password.normalize("NFKC"),
+      salt,
+      64,
+      { N: 16384, r: 16, p: 1, maxmem: 128 * 16384 * 16 * 2 },
+      (err, buf) => (err ? reject(err) : resolve(buf)),
+    );
+  });
+  return `${salt}:${key.toString("hex")}`;
+}
+
+/** Ensure a Better Auth credential exists so the seeded admin can sign in. */
+async function ensureCredential(accounts, userId, password) {
+  const existing = await accounts.findOne({ userId, providerId: "credential" });
+  if (existing) return false;
+  const now = new Date();
+  await accounts.insertOne({
+    accountId: String(userId),
+    providerId: "credential",
+    userId,
+    password: await hashForBetterAuth(password),
+    createdAt: now,
+    updatedAt: now,
+  });
+  return true;
+}
+
+async function seedAdmin(users, accounts) {
   const email = process.env.SEED_ADMIN_EMAIL || "admin@caterpro.com";
   const password = process.env.SEED_ADMIN_PASSWORD || "Admin@12345";
   const name = process.env.SEED_ADMIN_NAME || "CaterPro Admin";
@@ -38,6 +73,10 @@ async function seedAdmin(users) {
       console.log(`• Existing user ${email} promoted to admin.`);
     } else {
       console.log(`• Admin already exists: ${email}`);
+    }
+    // Backfill the login credential if it was missing (e.g. seeded before).
+    if (await ensureCredential(accounts, existing._id, password)) {
+      console.log(`• Sign-in credential ensured for ${email} (password: ${password})`);
     }
     return existing;
   }
@@ -57,6 +96,7 @@ async function seedAdmin(users) {
     updatedAt: now,
   };
   const result = await users.insertOne(doc);
+  await ensureCredential(accounts, result.insertedId, password);
   console.log(`• Admin created: ${email} (password: ${password})`);
   return { _id: result.insertedId, ...doc };
 }
@@ -271,11 +311,12 @@ async function main() {
   await ensureIndexes();
 
   const users = await collection(COLLECTIONS.USER);
+  const accounts = await collection(COLLECTIONS.ACCOUNT);
   const categories = await collection(COLLECTIONS.CATEGORY);
   const packages = await collection(COLLECTIONS.PACKAGE);
   const reviews = await collection(COLLECTIONS.REVIEW);
 
-  const admin = await seedAdmin(users);
+  const admin = await seedAdmin(users, accounts);
   const cats = await seedCategories(categories);
   const pkgs = await seedPackages(packages, cats, admin);
   const reviewCount = await seedReviews(reviews, pkgs);
