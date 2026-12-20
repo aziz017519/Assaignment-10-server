@@ -124,15 +124,35 @@ async function addManager(data) {
     updatedAt: now,
   };
 
-  // Optional: also create the Better Auth credential account so the manager
-  // can sign in immediately (scrypt hash compatible with Better Auth).
+  const result = await users.insertOne(doc);
+
+  // Optional: create the Better Auth credential so the manager can sign in
+  // immediately. Better Auth reads credentials from the `account`
+  // collection (providerId "credential") — a passwordHash on the user doc
+  // is never checked. Hash must match @better-auth/utils/password:
+  // scrypt N=16384, r=16, p=1, dkLen=64, stored as `hexSalt:hexKey`.
   if (data.password) {
-    const salt = crypto.randomBytes(16).toString("base64");
-    const hash = crypto.scryptSync(data.password, salt, 64).toString("base64");
-    doc.passwordHash = `${salt}$${hash}`;
+    const salt = crypto.randomBytes(16).toString("hex");
+    const key = await new Promise((resolve, reject) => {
+      crypto.scrypt(
+        data.password.normalize("NFKC"),
+        salt,
+        64,
+        { N: 16384, r: 16, p: 1, maxmem: 128 * 16384 * 16 * 2 },
+        (err, buf) => (err ? reject(err) : resolve(buf)),
+      );
+    });
+    const accounts = await collection(COLLECTIONS.ACCOUNT);
+    await accounts.insertOne({
+      accountId: String(result.insertedId),
+      providerId: "credential",
+      userId: result.insertedId,
+      password: `${salt}:${key.toString("hex")}`,
+      createdAt: now,
+      updatedAt: now,
+    });
   }
 
-  const result = await users.insertOne(doc);
   return { user: present({ _id: result.insertedId, ...doc }), promoted: false };
 }
 
