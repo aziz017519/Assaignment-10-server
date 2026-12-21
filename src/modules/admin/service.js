@@ -3,6 +3,7 @@ const users = require("../users/service");
 const packages = require("../packages/service");
 const categories = require("../categories/service");
 const bookings = require("../bookings/service");
+const payments = require("../payments/service");
 
 /* ---------------------------- A: overview ------------------------------- */
 
@@ -120,6 +121,24 @@ async function cancelFraudulentBooking(id, user, reason) {
   return bookings.cancelFraudulent(id, user, reason);
 }
 
+/* --------------------------- G: transactions ---------------------------- */
+
+async function listTransactions(user, query) {
+  return payments.listPayments(user, query);
+}
+
+async function getTransactionDetails(user, id) {
+  return payments.getPaymentDetail(user, id);
+}
+
+async function getTransactionSummary() {
+  return payments.paymentSummary();
+}
+
+async function listAwaitingPayment(query) {
+  return payments.listAwaitingPayment(query);
+}
+
 module.exports = {
   getStats,
   getAnalytics,
@@ -145,4 +164,8 @@ module.exports = {
   flagBooking,
   resolveBookingFlag,
   cancelFraudulentBooking,
+  listTransactions,
+  getTransactionDetails,
+  getTransactionSummary,
+  listAwaitingPayment,
 };

@@ -19,6 +19,8 @@ const {
   flagSchema,
   resolveSchema,
   cancelFraudulentSchema,
+  transactionListQuerySchema,
+  pageQuerySchema,
 } = require("./schemas");
 
 /**
@@ -64,5 +66,15 @@ router.get("/bookings/:id", verifyJWT, requireRole("admin"), validate(idParamSch
 router.patch("/bookings/:id/flag", verifyJWT, requireRole("admin"), validate(idParamSchema, { source: "params" }), validate(flagSchema), controller.flagBooking);
 router.patch("/bookings/:id/resolve", verifyJWT, requireRole("admin"), validate(idParamSchema, { source: "params" }), validate(resolveSchema), controller.resolveBookingFlag);
 router.patch("/bookings/:id/cancel", verifyJWT, requireRole("admin"), validate(idParamSchema, { source: "params" }), validate(cancelFraudulentSchema), controller.cancelFraudulentBooking);
+
+// G. Transactions — status filter (Paid/Pending/Failed/Refunded), search by
+//    transactionId/customer, paginated. NOTE: there is deliberately no way to
+//    mark a booking Paid — payment only settles through Stripe verification.
+router.get("/transactions", verifyJWT, requireRole("admin"), validate(transactionListQuerySchema, { source: "query" }), controller.listTransactions);
+router.get("/transactions/summary", verifyJWT, requireRole("admin"), controller.getTransactionSummary);
+router.get("/transactions/:id", verifyJWT, requireRole("admin"), validate(idParamSchema, { source: "params" }), controller.getTransaction);
+
+// Completed bookings with an unpaid balance (pay-after-service)
+router.get("/awaiting-payment", verifyJWT, requireRole("admin"), validate(pageQuerySchema, { source: "query" }), controller.listAwaitingPayment);
 
 module.exports = router;

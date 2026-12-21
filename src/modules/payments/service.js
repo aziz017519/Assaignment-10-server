@@ -124,6 +124,7 @@ async function createCheckoutSession(user, bookingId) {
     packageSnapshotName: booking.packageSnapshot?.name || "",
     amount,
     currency: env.STRIPE_CURRENCY.toLowerCase(),
+    method: "card",
     status: "Pending",
     stripeSessionId: session.id,
     sessionExpiresAt: expiresAt,
@@ -262,6 +263,11 @@ async function verifySession(user, sessionId) {
 
 /* ------------------------------- History --------------------------------- */
 
+/** API-facing status alias: "Paid" is how clients refer to stored "Succeeded". */
+function mapStatus(status) {
+  return status === "Paid" ? "Succeeded" : status;
+}
+
 async function listPayments(user, query) {
   const payments = await collection(COLLECTIONS.PAYMENT);
   const filter = {};
@@ -271,9 +277,10 @@ async function listPayments(user, query) {
   else if (user.role === "manager") filter.managerId = String(user.id);
   // admin: all
 
-  if (query.status) filter.status = query.status;
+  if (query.status) filter.status = mapStatus(query.status);
   if (query.bookingId) filter.bookingId = String(query.bookingId);
   if (query.customerId && user.role === "admin") filter.customerId = String(query.customerId);
+  if (query.managerId && user.role === "admin") filter.managerId = String(query.managerId);
   if (query.search) {
     const safe = query.search.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
     filter.$or = [
@@ -285,12 +292,13 @@ async function listPayments(user, query) {
 
   const page = query.page;
   const limit = query.limit;
-  const [data, total] = await Promise.all([
+  const [docs, total] = await Promise.all([
     payments.find(filter).sort({ createdAt: -1 }).skip((page - 1) * limit).limit(limit).toArray(),
     payments.countDocuments(filter),
   ]);
 
-  return { data: data.map(present), total, page, totalPages: Math.max(1, Math.ceil(total / limit)) };
+  const data = user.role === "admin" ? await enrichPayments(docs.map(present)) : docs.map(present);
+  return { data, total, page, totalPages: Math.max(1, Math.ceil(total / limit)) };
 }
 
 async function getPaymentById(user, id) {
@@ -307,6 +315,134 @@ async function getPaymentById(user, id) {
   return present(doc);
 }
 
+/* ------------------------------- Admin ---------------------------------- */
+
+/** Resolve user ids to { id, name, email } for a batch of rows. */
+async function resolveUsers(rows, idKeys) {
+  const users = await collection(COLLECTIONS.USER);
+  const ids = [...new Set(rows.flatMap((r) => idKeys.map((k) => String(r[k] || ""))).filter(Boolean))];
+  const objectIds = ids.filter(ObjectId.isValid).map(toObjectId);
+  const docs = ids.length
+    ? await users
+        .find({ $or: [{ _id: { $in: objectIds } }, { id: { $in: ids } }] }, { projection: { name: 1, email: 1 } })
+        .toArray()
+    : [];
+  const byId = new Map(docs.map((u) => [String(u._id || u.id), u]));
+  return (key) => (row) => {
+    const id = String(row[key] || "");
+    const u = byId.get(id);
+    return u
+      ? { id, name: u.name || "", email: u.email || "" }
+      : { id, name: key === "customerId" ? row.customerName || "" : "", email: "" };
+  };
+}
+
+/** Admin list rows: attach customer/manager info and the payment method. */
+async function enrichPayments(rows) {
+  const pick = await resolveUsers(rows, ["customerId", "managerId"]);
+  return rows.map((r) => ({
+    ...r,
+    method: r.method || "card",
+    customer: pick("customerId")(r),
+    manager: pick("managerId")(r),
+  }));
+}
+
+/** Admin transaction detail: payment + booking + customer + manager. */
+async function getPaymentDetail(user, id) {
+  const payment = await getPaymentById(user, id); // reuse 404/403 checks
+  const bookings = await collection(COLLECTIONS.BOOKING);
+
+  const booking = payment.bookingId
+    ? await bookings.findOne({ _id: toObjectId(payment.bookingId) })
+    : null;
+
+  const [pick] = await Promise.all([resolveUsers([payment], ["customerId", "managerId"])]);
+
+  return {
+    ...payment,
+    method: payment.method || "card",
+    customer: pick("customerId")(payment),
+    manager: pick("managerId")(payment),
+    booking: booking
+      ? {
+          id: String(booking._id),
+          status: booking.status,
+          paymentStatus: booking.paymentStatus,
+          eventType: booking.eventType,
+          eventDate: booking.eventDate,
+          guestCount: booking.guestCount,
+          totalAmount: booking.totalAmount,
+          packageName: booking.packageSnapshot?.name || "",
+          location: booking.location || "",
+        }
+      : null,
+  };
+}
+
+/** Admin summary: total platform revenue + transaction counts per status. */
+async function paymentSummary() {
+  const payments = await collection(COLLECTIONS.PAYMENT);
+  const [revenueAgg, countRows] = await Promise.all([
+    payments
+      .aggregate([{ $match: { status: "Succeeded" } }, { $group: { _id: null, total: { $sum: "$amount" }, count: { $sum: 1 } } }])
+      .toArray(),
+    payments.aggregate([{ $group: { _id: "$status", count: { $sum: 1 } } }]).toArray(),
+  ]);
+
+  const counts = { Paid: 0, Pending: 0, Failed: 0, Refunded: 0 };
+  for (const row of countRows) {
+    const key = row._id === "Succeeded" ? "Paid" : row._id || "Unknown";
+    counts[key] = (counts[key] || 0) + row.count;
+  }
+
+  return {
+    totalRevenue: Number((revenueAgg[0]?.total || 0).toFixed(2)),
+    totalTransactions: countRows.reduce((sum, r) => sum + r.count, 0),
+    counts,
+  };
+}
+
+/**
+ * Completed bookings whose balance has not been paid yet (pay-after-service
+ * model). Paginated; includes the amount due and who owes it.
+ */
+async function listAwaitingPayment(query = {}) {
+  const bookings = await collection(COLLECTIONS.BOOKING);
+  const filter = { status: "Completed", paymentStatus: "Unpaid" };
+
+  const page = Math.max(1, Number.parseInt(query.page, 10) || 1);
+  const limit = Math.min(100, Math.max(1, Number.parseInt(query.limit, 10) || 10));
+  const [docs, total] = await Promise.all([
+    bookings.find(filter).sort({ updatedAt: -1 }).skip((page - 1) * limit).limit(limit).toArray(),
+    bookings.countDocuments(filter),
+  ]);
+
+  const rows = docs.map((b) => ({
+    id: String(b._id),
+    bookingId: String(b._id),
+    customerId: b.customerId,
+    customerName: b.customerName || "",
+    customerEmail: b.customerEmail || "",
+    managerId: b.managerId,
+    packageId: b.packageId,
+    packageName: b.packageSnapshot?.name || "",
+    eventType: b.eventType || "",
+    eventDate: b.eventDate,
+    guestCount: b.guestCount,
+    amountDue: b.totalAmount,
+    status: b.status,
+    paymentStatus: b.paymentStatus,
+    paymentStatusLabel: "Awaiting Payment",
+    updatedAt: b.updatedAt,
+  }));
+
+  const pick = await resolveUsers(rows, ["managerId"]);
+  const data = rows.map((r) => ({ ...r, manager: pick("managerId")(r) }));
+
+  return { data, total, page, totalPages: Math.max(1, Math.ceil(total / limit)) };
+}
+
 module.exports = {
   createCheckoutSession,
   verifySession,
@@ -315,6 +451,9 @@ module.exports = {
   markRefunded,
   listPayments,
   getPaymentById,
+  getPaymentDetail,
+  paymentSummary,
+  listAwaitingPayment,
   getStripe,
   generateTransactionId,
 };

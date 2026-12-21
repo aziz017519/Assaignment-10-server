@@ -228,3 +228,41 @@ exports.cancelFraudulentBooking = async (req, res, next) => {
     return next(err);
   }
 };
+
+/* --------------------------- G: transactions ---------------------------- */
+
+exports.listTransactions = async (req, res, next) => {
+  try {
+    const data = await service.listTransactions(req.user, req.query);
+    return ok(res, data, "Transactions fetched");
+  } catch (err) {
+    return next(err);
+  }
+};
+
+exports.getTransaction = async (req, res, next) => {
+  try {
+    const data = await service.getTransactionDetails(req.user, req.params.id);
+    return ok(res, data, "Transaction fetched");
+  } catch (err) {
+    return next(err);
+  }
+};
+
+exports.getTransactionSummary = async (req, res, next) => {
+  try {
+    const data = await service.getTransactionSummary();
+    return ok(res, data, "Transaction summary fetched");
+  } catch (err) {
+    return next(err);
+  }
+};
+
+exports.listAwaitingPayment = async (req, res, next) => {
+  try {
+    const data = await service.listAwaitingPayment(req.query);
+    return ok(res, data, "Completed bookings awaiting payment fetched");
+  } catch (err) {
+    return next(err);
+  }
+};
