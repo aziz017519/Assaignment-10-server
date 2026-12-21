@@ -58,3 +58,32 @@ exports.setManagerStatus = async (req, res, next) => {
     return next(err);
   }
 };
+
+/* ----------------------------- C: customers ----------------------------- */
+
+exports.listCustomers = async (req, res, next) => {
+  try {
+    const data = await service.listCustomers(req.query);
+    return ok(res, data, "Customers fetched");
+  } catch (err) {
+    return next(err);
+  }
+};
+
+exports.getCustomerDetails = async (req, res, next) => {
+  try {
+    const data = await service.getCustomerDetails(req.params.id);
+    return ok(res, data, "Customer details fetched");
+  } catch (err) {
+    return next(err);
+  }
+};
+
+exports.changeUserRole = async (req, res, next) => {
+  try {
+    const data = await service.setUserRole(req.params.id, req.body.role, req.user);
+    return ok(res, data, `User role changed to ${req.body.role}`);
+  } catch (err) {
+    return next(err);
+  }
+};

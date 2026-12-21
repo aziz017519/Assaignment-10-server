@@ -6,6 +6,7 @@ const requireRole = require("../../middlewares/requireRole");
 const {
   listQuerySchema,
   addManagerSchema,
+  changeRoleSchema,
   statusSchema,
   idParamSchema,
 } = require("./schemas");
@@ -25,5 +26,10 @@ router.get("/managers", verifyJWT, requireRole("admin"), validate(listQuerySchem
 router.post("/managers", verifyJWT, requireRole("admin"), validate(addManagerSchema), controller.createManager);
 router.get("/managers/:id", verifyJWT, requireRole("admin"), validate(idParamSchema, { source: "params" }), controller.getManagerDetails);
 router.patch("/managers/:id/status", verifyJWT, requireRole("admin"), validate(idParamSchema, { source: "params" }), validate(statusSchema), controller.setManagerStatus);
+
+// C. Customers (search, paginated) + role changes (never your own role)
+router.get("/customers", verifyJWT, requireRole("admin"), validate(listQuerySchema, { source: "query" }), controller.listCustomers);
+router.get("/customers/:id", verifyJWT, requireRole("admin"), validate(idParamSchema, { source: "params" }), controller.getCustomerDetails);
+router.patch("/users/:id/role", verifyJWT, requireRole("admin"), validate(idParamSchema, { source: "params" }), validate(changeRoleSchema), controller.changeUserRole);
 
 module.exports = router;

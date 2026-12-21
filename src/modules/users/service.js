@@ -176,6 +176,39 @@ async function listCustomers(query) {
   return { data: data.map(present), total, page, totalPages: Math.max(1, Math.ceil(total / limit)) };
 }
 
+/** Customer detail: profile + booking summary + money spent + recent bookings. */
+async function getCustomerDetails(id) {
+  const user = await getUserById(id);
+  if (user.role !== "customer") throw new AppError("User is not a customer", 400);
+
+  const bookings = await collection(COLLECTIONS.BOOKING);
+  const payments = await collection(COLLECTIONS.PAYMENT);
+  const customerId = String(id);
+
+  const [total, statusRows, spentAgg, txnCount, recent] = await Promise.all([
+    bookings.countDocuments({ customerId }),
+    bookings
+      .aggregate([{ $match: { customerId } }, { $group: { _id: "$status", count: { $sum: 1 } } }, { $sort: { count: -1 } }])
+      .toArray(),
+    payments
+      .aggregate([{ $match: { customerId, status: "Succeeded" } }, { $group: { _id: null, total: { $sum: "$amount" } } }])
+      .toArray(),
+    payments.countDocuments({ customerId, status: "Succeeded" }),
+    bookings.find({ customerId }).sort({ createdAt: -1 }).limit(10).toArray(),
+  ]);
+
+  return {
+    ...present(user),
+    bookingSummary: {
+      total,
+      byStatus: statusRows.map((s) => ({ status: s._id || "Unknown", count: s.count })),
+      totalSpent: Number((spentAgg[0]?.total || 0).toFixed(2)),
+      transactions: txnCount,
+    },
+    recentBookings: recent.map(({ _id, ...rest }) => ({ id: String(_id), ...rest })),
+  };
+}
+
 /* ------------------------------ Admin: user ------------------------------ */
 
 async function getUserById(id) {
@@ -311,6 +344,7 @@ module.exports = {
   listManagers,
   addManager,
   listCustomers,
+  getCustomerDetails,
   getUserById,
   getManagerDetails,
   changeRole,

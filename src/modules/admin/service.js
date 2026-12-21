@@ -33,6 +33,21 @@ async function setManagerStatus(id, status, actor) {
   return users.changeStatus(id, status, actor);
 }
 
+/* ----------------------------- C: customers ----------------------------- */
+
+async function listCustomers(query) {
+  return users.listCustomers(query);
+}
+
+async function getCustomerDetails(id) {
+  return users.getCustomerDetails(id);
+}
+
+/** Change a user's role — never the acting admin's own role. */
+async function setUserRole(id, role, actor) {
+  return users.changeRole(id, role, actor);
+}
+
 module.exports = {
   getStats,
   getAnalytics,
@@ -40,4 +55,7 @@ module.exports = {
   createManager,
   getManagerDetails,
   setManagerStatus,
+  listCustomers,
+  getCustomerDetails,
+  setUserRole,
 };
