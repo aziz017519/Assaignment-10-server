@@ -14,6 +14,7 @@ router.use("/ai", require("../modules/ai/routes"));
 router.use("/contact", require("../modules/contact/routes"));
 router.use("/analytics", require("../modules/analytics/routes"));
 router.use("/notifications", require("../modules/notifications/routes"));
+router.use("/admin", require("../modules/admin/routes"));
 
 // Lightweight API status (no auth)
 router.get("/health", async (req, res) => {

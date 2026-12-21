@@ -6,9 +6,37 @@ function toObjectId(id) {
   return ObjectId.isValid(id) ? new ObjectId(id) : id;
 }
 
+/* ------------------------------- Aggregation ----------------------------- */
+
+/** First day of the month `months - 1` months before the current month. */
+function monthsAgoStart(months = 12) {
+  const now = new Date();
+  return new Date(now.getFullYear(), now.getMonth() - (months - 1), 1);
+}
+
+/**
+ * Turn grouped { _id: { year, month }, total, count } rows into a contiguous
+ * array of the last `months` calendar months, zero-filling months with no data
+ * so charts never show gaps.
+ */
+function zeroFillMonths(rows, months = 12) {
+  const byKey = new Map(rows.map((r) => [`${r._id?.year}-${r._id?.month}`, r]));
+  const out = [];
+  const now = new Date();
+  for (let i = months - 1; i >= 0; i--) {
+    const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
+    const year = d.getFullYear();
+    const month = d.getMonth() + 1;
+    const row = byKey.get(`${year}-${month}`);
+    out.push({ year, month, total: Number((row?.total || 0).toFixed(2)), count: row?.count || 0 });
+  }
+  return out;
+}
+
 /* --------------------------------- Admin --------------------------------- */
 
-async function adminStats() {
+/** Headline platform totals — GET /api/admin/stats. */
+async function adminTotals() {
   const [users, packages, bookings, payments] = await Promise.all([
     collection(COLLECTIONS.USER),
     collection(COLLECTIONS.PACKAGE),
@@ -16,30 +44,51 @@ async function adminStats() {
     collection(COLLECTIONS.PAYMENT),
   ]);
 
-  const [
+  const [customers, managers, packageCount, bookingCount, completedCount, revenueAgg, successfulTxns] =
+    await Promise.all([
+      users.countDocuments({ role: "customer" }),
+      users.countDocuments({ role: "manager" }),
+      packages.countDocuments({ deleted: { $ne: true } }),
+      bookings.countDocuments({}),
+      bookings.countDocuments({ status: "Completed" }),
+      // Total revenue actually received (verified payments only)
+      payments.aggregate([{ $match: { status: "Succeeded" } }, { $group: { _id: null, total: { $sum: "$amount" } } }]).toArray(),
+      payments.countDocuments({ status: "Succeeded" }),
+    ]);
+
+  return {
     customers,
     managers,
-    packageCount,
-    bookingCount,
-    completedCount,
-    revenueAgg,
+    packages: packageCount,
+    bookings: bookingCount,
+    completedEvents: completedCount,
+    totalRevenue: Number((revenueAgg[0]?.total || 0).toFixed(2)),
+    successfulTransactions: successfulTxns,
+  };
+}
+
+/** Deep dashboard analytics — GET /api/admin/analytics (aggregation pipelines). */
+async function adminAnalytics() {
+  const [users, bookings, payments] = await Promise.all([
+    collection(COLLECTIONS.USER),
+    collection(COLLECTIONS.BOOKING),
+    collection(COLLECTIONS.PAYMENT),
+  ]);
+
+  const since = monthsAgoStart(12);
+
+  const [
     monthlyRevenue,
     statusDistribution,
     popularPackages,
-    awaitingPayment,
-    successfulTxns,
+    perManagerRows,
+    awaitingCount,
+    awaitingDocs,
   ] = await Promise.all([
-    users.countDocuments({ role: "customer" }),
-    users.countDocuments({ role: "manager" }),
-    packages.countDocuments({ deleted: { $ne: true } }),
-    bookings.countDocuments({}),
-    bookings.countDocuments({ status: "Completed" }),
-    // Total revenue actually received (verified payments only)
-    payments.aggregate([{ $match: { status: "Succeeded" } }, { $group: { _id: null, total: { $sum: "$amount" } } }]).toArray(),
-    // Monthly revenue for the last 12 months
+    // Monthly revenue for the last 12 months (window bounded in the pipeline)
     payments
       .aggregate([
-        { $match: { status: "Succeeded" } },
+        { $match: { status: "Succeeded", paidAt: { $gte: since } } },
         {
           $group: {
             _id: { year: { $year: "$paidAt" }, month: { $month: "$paidAt" } },
@@ -48,7 +97,6 @@ async function adminStats() {
           },
         },
         { $sort: { "_id.year": 1, "_id.month": 1 } },
-        { $limit: 12 },
       ])
       .toArray(),
     bookings
@@ -57,6 +105,7 @@ async function adminStats() {
         { $sort: { count: -1 } },
       ])
       .toArray(),
+    // Top 5 most popular packages by booking count
     bookings
       .aggregate([
         { $match: { deleted: { $ne: true } } },
@@ -65,25 +114,38 @@ async function adminStats() {
         { $limit: 5 },
       ])
       .toArray(),
+    // Bookings per manager
+    bookings
+      .aggregate([
+        {
+          $group: {
+            _id: "$managerId",
+            bookings: { $sum: 1 },
+            completed: { $sum: { $cond: [{ $eq: ["$status", "Completed"] }, 1, 0] } },
+          },
+        },
+        { $sort: { bookings: -1 } },
+      ])
+      .toArray(),
     bookings.countDocuments({ status: "Completed", paymentStatus: "Unpaid" }),
-    payments.countDocuments({ status: "Succeeded" }),
+    bookings.find({ status: "Completed", paymentStatus: "Unpaid" }).sort({ updatedAt: -1 }).limit(20).toArray(),
   ]);
 
+  // Enrich per-manager rows with the user record (name/email/status)
+  const managerIds = perManagerRows.map((r) => String(r._id || "")).filter(Boolean);
+  const objectIds = managerIds.filter(ObjectId.isValid).map(toObjectId);
+  const userDocs = managerIds.length
+    ? await users
+        .find(
+          { $or: [{ _id: { $in: objectIds } }, { id: { $in: managerIds } }] },
+          { projection: { name: 1, email: 1, image: 1, status: 1 } }
+        )
+        .toArray()
+    : [];
+  const userById = new Map(userDocs.map((u) => [String(u._id || u.id), u]));
+
   return {
-    totals: {
-      customers,
-      managers,
-      packages: packageCount,
-      bookings: bookingCount,
-      completedEvents: completedCount,
-      totalRevenue: Number((revenueAgg[0]?.total || 0).toFixed(2)),
-    },
-    monthlyRevenue: monthlyRevenue.map((m) => ({
-      year: m._id.year,
-      month: m._id.month,
-      total: Number(m.total.toFixed(2)),
-      count: m.count,
-    })),
+    monthlyRevenue: zeroFillMonths(monthlyRevenue),
     bookingStatusDistribution: statusDistribution.map((s) => ({ status: s._id || "Unknown", count: s.count })),
     mostPopularPackages: popularPackages.map((p) => ({
       packageId: p._id,
@@ -91,9 +153,28 @@ async function adminStats() {
       bookings: p.bookings,
       totalGuests: p.guests,
     })),
-    completedAwaitingPayment: awaitingPayment,
-    successfulTransactions: successfulTxns,
+    bookingsPerManager: perManagerRows.map((r) => {
+      const u = userById.get(String(r._id || ""));
+      return {
+        managerId: String(r._id || ""),
+        name: u?.name || "Unknown manager",
+        email: u?.email || "",
+        status: u?.status || "",
+        bookings: r.bookings,
+        completed: r.completed,
+      };
+    }),
+    completedAwaitingPayment: {
+      count: awaitingCount,
+      data: awaitingDocs.map(({ _id, ...rest }) => ({ id: String(_id), ...rest })),
+    },
   };
+}
+
+/** Combined admin view used by the role-aware GET /api/analytics endpoint. */
+async function adminStats() {
+  const [totals, analytics] = await Promise.all([adminTotals(), adminAnalytics()]);
+  return { totals, ...analytics };
 }
 
 /* -------------------------------- Manager -------------------------------- */
@@ -126,9 +207,10 @@ async function managerStats(user) {
     bookings.countDocuments({ ...match, status: "Completed" }),
     payments.aggregate([{ $match: { managerId, status: "Succeeded" } }, { $group: { _id: null, total: { $sum: "$amount" } } }]).toArray(),
     bookings.countDocuments({ ...match, status: "Completed", paymentStatus: "Unpaid" }),
+    // Monthly revenue for the last 12 months (window bounded in the pipeline)
     payments
       .aggregate([
-        { $match: { managerId, status: "Succeeded" } },
+        { $match: { managerId, status: "Succeeded", paidAt: { $gte: monthsAgoStart(12) } } },
         {
           $group: {
             _id: { year: { $year: "$paidAt" }, month: { $month: "$paidAt" } },
@@ -137,7 +219,6 @@ async function managerStats(user) {
           },
         },
         { $sort: { "_id.year": 1, "_id.month": 1 } },
-        { $limit: 12 },
       ])
       .toArray(),
     bookings
@@ -168,12 +249,7 @@ async function managerStats(user) {
       completedAwaitingPayment: awaitingPayment,
       successfulTransactions: successfulTxns,
     },
-    monthlyRevenue: monthlyRevenue.map((m) => ({
-      year: m._id.year,
-      month: m._id.month,
-      total: Number(m.total.toFixed(2)),
-      count: m.count,
-    })),
+    monthlyRevenue: zeroFillMonths(monthlyRevenue),
     bookingStatusDistribution: statusDistribution.map((s) => ({ status: s._id || "Unknown", count: s.count })),
     popularPackages: popularPackages.map((p) => ({
       packageId: p._id,
@@ -228,4 +304,11 @@ async function getStats(user) {
   throw new AppError("Unknown role", 403);
 }
 
-module.exports = { getStats, adminStats, managerStats, customerStats };
+module.exports = {
+  getStats,
+  adminStats,
+  adminTotals,
+  adminAnalytics,
+  managerStats,
+  customerStats,
+};
