@@ -14,6 +14,8 @@ const {
 } = require("../users/schemas");
 // Package update body — admin edits share the manager schema
 const { updatePackageSchema } = require("../packages/schemas");
+// Category write schemas — admin CRUD shares the categories module schemas
+const { createCategorySchema, updateCategorySchema } = require("../categories/schemas");
 
 /* ------------------------------- Packages -------------------------------- */
 
@@ -103,6 +105,8 @@ module.exports = {
   idParamSchema,
   packageListQuerySchema,
   updatePackageSchema,
+  createCategorySchema,
+  updateCategorySchema,
   visibilitySchema,
   featuredSchema,
   bookingListQuerySchema,

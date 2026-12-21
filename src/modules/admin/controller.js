@@ -143,3 +143,41 @@ exports.removePackage = async (req, res, next) => {
     return next(err);
   }
 };
+
+/* ----------------------------- E: categories ---------------------------- */
+
+exports.listCategories = async (req, res, next) => {
+  try {
+    const data = await service.listCategories();
+    return ok(res, data, "Categories fetched");
+  } catch (err) {
+    return next(err);
+  }
+};
+
+exports.createCategory = async (req, res, next) => {
+  try {
+    const data = await service.createCategory(req.body);
+    return ok(res, data, "Category created", 201);
+  } catch (err) {
+    return next(err);
+  }
+};
+
+exports.updateCategory = async (req, res, next) => {
+  try {
+    const data = await service.updateCategory(req.params.id, req.body);
+    return ok(res, data, "Category updated");
+  } catch (err) {
+    return next(err);
+  }
+};
+
+exports.deleteCategory = async (req, res, next) => {
+  try {
+    await service.deleteCategory(req.params.id);
+    return ok(res, null, "Category deleted");
+  } catch (err) {
+    return next(err);
+  }
+};

@@ -11,6 +11,8 @@ const {
   idParamSchema,
   packageListQuerySchema,
   updatePackageSchema,
+  createCategorySchema,
+  updateCategorySchema,
   visibilitySchema,
   featuredSchema,
 } = require("./schemas");
@@ -43,5 +45,11 @@ router.patch("/packages/:id", verifyJWT, requireRole("admin"), validate(idParamS
 router.patch("/packages/:id/visibility", verifyJWT, requireRole("admin"), validate(idParamSchema, { source: "params" }), validate(visibilitySchema), controller.setPackageVisibility);
 router.patch("/packages/:id/featured", verifyJWT, requireRole("admin"), validate(idParamSchema, { source: "params" }), validate(featuredSchema), controller.setPackageFeatured);
 router.delete("/packages/:id", verifyJWT, requireRole("admin"), validate(idParamSchema, { source: "params" }), controller.removePackage);
+
+// E. Categories — CRUD here; public reads stay at GET /api/categories
+router.get("/categories", verifyJWT, requireRole("admin"), controller.listCategories);
+router.post("/categories", verifyJWT, requireRole("admin"), validate(createCategorySchema), controller.createCategory);
+router.patch("/categories/:id", verifyJWT, requireRole("admin"), validate(idParamSchema, { source: "params" }), validate(updateCategorySchema), controller.updateCategory);
+router.delete("/categories/:id", verifyJWT, requireRole("admin"), validate(idParamSchema, { source: "params" }), controller.deleteCategory);
 
 module.exports = router;

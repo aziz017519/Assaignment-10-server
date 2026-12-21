@@ -1,6 +1,7 @@
 const analytics = require("../analytics/service");
 const users = require("../users/service");
 const packages = require("../packages/service");
+const categories = require("../categories/service");
 
 /* ---------------------------- A: overview ------------------------------- */
 
@@ -76,6 +77,25 @@ async function deletePackage(id, user) {
   return packages.deletePackage(id, user);
 }
 
+/* ----------------------------- E: categories ---------------------------- */
+
+async function listCategories() {
+  return categories.listCategories();
+}
+
+async function createCategory(data) {
+  return categories.createCategory(data);
+}
+
+async function updateCategory(id, data) {
+  return categories.updateCategory(id, data);
+}
+
+/** 409 when packages still use the category (handled in the categories module). */
+async function deleteCategory(id) {
+  return categories.deleteCategory(id);
+}
+
 module.exports = {
   getStats,
   getAnalytics,
@@ -92,4 +112,8 @@ module.exports = {
   setPackageVisibility,
   setPackageFeatured,
   deletePackage,
+  listCategories,
+  createCategory,
+  updateCategory,
+  deleteCategory,
 };
