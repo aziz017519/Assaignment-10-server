@@ -181,3 +181,50 @@ exports.deleteCategory = async (req, res, next) => {
     return next(err);
   }
 };
+
+/* ------------------------------ F: bookings ----------------------------- */
+
+exports.listBookings = async (req, res, next) => {
+  try {
+    const data = await service.listBookings(req.user, req.query);
+    return ok(res, data, "Bookings fetched");
+  } catch (err) {
+    return next(err);
+  }
+};
+
+exports.getBooking = async (req, res, next) => {
+  try {
+    const data = await service.getBookingDetails(req.params.id);
+    return ok(res, data, "Booking fetched");
+  } catch (err) {
+    return next(err);
+  }
+};
+
+exports.flagBooking = async (req, res, next) => {
+  try {
+    const data = await service.flagBooking(req.params.id, req.user, req.body.reason);
+    return ok(res, data, "Booking flagged for review");
+  } catch (err) {
+    return next(err);
+  }
+};
+
+exports.resolveBookingFlag = async (req, res, next) => {
+  try {
+    const data = await service.resolveBookingFlag(req.params.id, req.user, req.body.note);
+    return ok(res, data, "Booking flag resolved");
+  } catch (err) {
+    return next(err);
+  }
+};
+
+exports.cancelFraudulentBooking = async (req, res, next) => {
+  try {
+    const data = await service.cancelFraudulentBooking(req.params.id, req.user, req.body.reason);
+    return ok(res, data, "Booking cancelled as fraudulent");
+  } catch (err) {
+    return next(err);
+  }
+};

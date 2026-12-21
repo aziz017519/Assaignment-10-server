@@ -15,6 +15,10 @@ const {
   updateCategorySchema,
   visibilitySchema,
   featuredSchema,
+  bookingListQuerySchema,
+  flagSchema,
+  resolveSchema,
+  cancelFraudulentSchema,
 } = require("./schemas");
 
 /**
@@ -51,5 +55,14 @@ router.get("/categories", verifyJWT, requireRole("admin"), controller.listCatego
 router.post("/categories", verifyJWT, requireRole("admin"), validate(createCategorySchema), controller.createCategory);
 router.patch("/categories/:id", verifyJWT, requireRole("admin"), validate(idParamSchema, { source: "params" }), validate(updateCategorySchema), controller.updateCategory);
 router.delete("/categories/:id", verifyJWT, requireRole("admin"), validate(idParamSchema, { source: "params" }), controller.deleteCategory);
+
+// F. Bookings — search (customer name/email) + manager, event-date range,
+//    payment status and booking status filters. Admins can flag/resolve and
+//    cancel fraudulent Pending/Confirmed bookings — never mark one Paid.
+router.get("/bookings", verifyJWT, requireRole("admin"), validate(bookingListQuerySchema, { source: "query" }), controller.listBookings);
+router.get("/bookings/:id", verifyJWT, requireRole("admin"), validate(idParamSchema, { source: "params" }), controller.getBooking);
+router.patch("/bookings/:id/flag", verifyJWT, requireRole("admin"), validate(idParamSchema, { source: "params" }), validate(flagSchema), controller.flagBooking);
+router.patch("/bookings/:id/resolve", verifyJWT, requireRole("admin"), validate(idParamSchema, { source: "params" }), validate(resolveSchema), controller.resolveBookingFlag);
+router.patch("/bookings/:id/cancel", verifyJWT, requireRole("admin"), validate(idParamSchema, { source: "params" }), validate(cancelFraudulentSchema), controller.cancelFraudulentBooking);
 
 module.exports = router;

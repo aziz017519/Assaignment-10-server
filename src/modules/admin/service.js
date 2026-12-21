@@ -2,6 +2,7 @@ const analytics = require("../analytics/service");
 const users = require("../users/service");
 const packages = require("../packages/service");
 const categories = require("../categories/service");
+const bookings = require("../bookings/service");
 
 /* ---------------------------- A: overview ------------------------------- */
 
@@ -96,6 +97,29 @@ async function deleteCategory(id) {
   return categories.deleteCategory(id);
 }
 
+/* ------------------------------ F: bookings ----------------------------- */
+
+async function listBookings(user, query) {
+  return bookings.listBookings(user, query);
+}
+
+async function getBookingDetails(id) {
+  return bookings.getBookingDetails(id);
+}
+
+async function flagBooking(id, user, reason) {
+  return bookings.flagBooking(id, user, reason);
+}
+
+async function resolveBookingFlag(id, user, note) {
+  return bookings.resolveFlag(id, user, note);
+}
+
+/** Cancel a fraudulent Pending/Confirmed booking (reason required). */
+async function cancelFraudulentBooking(id, user, reason) {
+  return bookings.cancelFraudulent(id, user, reason);
+}
+
 module.exports = {
   getStats,
   getAnalytics,
@@ -116,4 +140,9 @@ module.exports = {
   createCategory,
   updateCategory,
   deleteCategory,
+  listBookings,
+  getBookingDetails,
+  flagBooking,
+  resolveBookingFlag,
+  cancelFraudulentBooking,
 };

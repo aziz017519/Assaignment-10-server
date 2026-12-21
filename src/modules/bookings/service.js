@@ -171,13 +171,31 @@ function buildFilter(user, query) {
   if (query.status) filter.status = query.status;
   if (query.paymentStatus) filter.paymentStatus = query.paymentStatus;
   if (query.managerId && user.role === "admin") filter.managerId = String(query.managerId);
-  if (query.eventDate) filter.eventDate = new Date(query.eventDate);
+  if (query.customerId && user.role === "admin") filter.customerId = String(query.customerId);
+  if (query.eventDate) {
+    filter.eventDate = new Date(query.eventDate);
+  } else if (query.eventDateFrom || query.eventDateTo) {
+    // Event date RANGE (inclusive of the whole "to" day)
+    filter.eventDate = {};
+    if (query.eventDateFrom) filter.eventDate.$gte = new Date(query.eventDateFrom);
+    if (query.eventDateTo) filter.eventDate.$lte = endOfDay(query.eventDateTo);
+  }
+  if (query.flagged === "true") filter.flagged = true;
+  else if (query.flagged === "false") filter.flagged = { $ne: true };
   if (query.search) {
     const safe = query.search.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    filter.customerName = { $regex: safe, $options: "i" };
+    filter.$or = [
+      { customerName: { $regex: safe, $options: "i" } },
+      { customerEmail: { $regex: safe, $options: "i" } },
+    ];
   }
 
   return filter;
+}
+
+/** Last millisecond of the calendar day for a date-like value. */
+function endOfDay(value) {
+  return new Date(new Date(value).getTime() + 24 * 60 * 60 * 1000 - 1);
 }
 
 /** Manager/admin events list: bookings in the active event pipeline. */
@@ -280,13 +298,137 @@ async function reportBooking(id, user, reason) {
   return present(updated);
 }
 
+/* ------------------------------ Admin flags ------------------------------ */
+
+/** Admin flags a booking as fraudulent / needs review ({ flagged: true, reason }). */
+async function flagBooking(id, user, reason) {
+  const bookings = await collection(COLLECTIONS.BOOKING);
+  const doc = await bookings.findOne({ _id: toObjectId(id) });
+  if (!doc) throw new AppError("Booking not found", 404);
+
+  const updated = await bookings.findOneAndUpdate(
+    { _id: toObjectId(id) },
+    {
+      $set: {
+        flagged: true,
+        flag: { reason, flaggedBy: String(user.id), flaggedAt: new Date(), resolved: false },
+        updatedAt: new Date(),
+      },
+    },
+    { returnDocument: "after" }
+  );
+  return present(updated);
+}
+
+/** Admin resolves a previous flag (keeps the history on the booking). */
+async function resolveFlag(id, user, note = "") {
+  const bookings = await collection(COLLECTIONS.BOOKING);
+  const doc = await bookings.findOne({ _id: toObjectId(id) });
+  if (!doc) throw new AppError("Booking not found", 404);
+  if (!doc.flagged) throw new AppError("This booking is not flagged.", 400);
+
+  const updated = await bookings.findOneAndUpdate(
+    { _id: toObjectId(id) },
+    {
+      $set: {
+        flagged: false,
+        flag: {
+          ...(doc.flag || {}),
+          resolved: true,
+          resolvedBy: String(user.id),
+          resolvedAt: new Date(),
+          note,
+        },
+        updatedAt: new Date(),
+      },
+    },
+    { returnDocument: "after" }
+  );
+  return present(updated);
+}
+
+/**
+ * Admin cancels a fraudulent booking — only while it is still Pending or
+ * Confirmed (later stages are real events in progress). A reason is required
+ * and payment status is never touched.
+ */
+async function cancelFraudulent(id, user, reason) {
+  const bookings = await collection(COLLECTIONS.BOOKING);
+  const doc = await bookings.findOne({ _id: toObjectId(id) });
+  if (!doc) throw new AppError("Booking not found", 404);
+  if (!["Pending", "Confirmed"].includes(doc.status)) {
+    throw new AppError(`Cannot cancel a booking in status "${doc.status}". Only Pending or Confirmed bookings can be cancelled as fraudulent.`, 409);
+  }
+
+  const updated = await bookings.findOneAndUpdate(
+    { _id: toObjectId(id), status: { $in: ["Pending", "Confirmed"] } },
+    {
+      $set: {
+        status: "Cancelled",
+        cancellation: { reason, cancelledBy: String(user.id), cancelledAt: new Date(), type: "fraudulent" },
+        updatedAt: new Date(),
+      },
+    },
+    { returnDocument: "after" }
+  );
+  if (!updated) {
+    throw new AppError("Booking status changed — only Pending or Confirmed bookings can be cancelled.", 409);
+  }
+
+  await createNotification(
+    doc.customerId,
+    "booking_status",
+    "Booking cancelled",
+    `Your booking has been cancelled by our team. Reason: ${reason}`,
+    doc._id
+  );
+
+  return present(updated);
+}
+
+/** Admin booking detail: full booking + customer + manager + transactions. */
+async function getBookingDetails(id) {
+  const bookings = await collection(COLLECTIONS.BOOKING);
+  const doc = await bookings.findOne({ _id: toObjectId(id) });
+  if (!doc) throw new AppError("Booking not found", 404);
+
+  const users = await collection(COLLECTIONS.USER);
+  const payments = await collection(COLLECTIONS.PAYMENT);
+  const userProjection = { name: 1, email: 1, image: 1, phone: 1, role: 1, status: 1, businessInfo: 1 };
+
+  const findUser = (uid) =>
+    uid
+      ? users.findOne({ $or: [{ _id: toObjectId(uid) }, { id: String(uid) }] }, { projection: userProjection })
+      : Promise.resolve(null);
+
+  const [customer, manager, transactions] = await Promise.all([
+    findUser(doc.customerId),
+    findUser(doc.managerId),
+    payments.find({ bookingId: String(doc._id) }).sort({ createdAt: -1 }).toArray(),
+  ]);
+
+  const presentUser = (u) =>
+    u ? { id: String(u._id || u.id), name: u.name, email: u.email, image: u.image || "", phone: u.phone || "", role: u.role, status: u.status || "active", businessInfo: u.businessInfo || null } : null;
+
+  return {
+    ...present(doc),
+    customer: presentUser(customer),
+    manager: presentUser(manager),
+    transactions: transactions.map(present),
+  };
+}
+
 module.exports = {
   createBooking,
   getBookingById,
+  getBookingDetails,
   listBookings,
   listEvents,
   updateStatus,
   reportBooking,
+  flagBooking,
+  resolveFlag,
+  cancelFraudulent,
   assertAccess,
   createNotification,
   present,
