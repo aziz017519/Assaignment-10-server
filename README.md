@@ -18,6 +18,7 @@ Provides the complete API for the CaterPro platform: public package discovery, m
 - **Bookings** — server-side `totalAmount = pricePerPerson × guestCount`, package snapshot at booking time, strict status flow (`Pending → Confirmed → Preparation → In Progress → Completed`), soft-delete-safe packages
 - **Payments (pay after service)** — Stripe Checkout sessions only for `Completed` bookings, amount recomputed from DB, webhook (raw-body signature) + `verify-session`, unique `transactionId`, no endpoint can manually mark Paid
 - **Analytics** — MongoDB aggregation pipelines per role
+- **Admin API** — complete `/api/admin/*` module (stats, analytics, managers, customers, packages, categories, bookings flag/resolve/fraud-cancel, transactions + summary + awaiting-payment) with **last-admin lockout protection** and immediate deactivation (packages of deactivated managers are hidden from public listings)
 - **AI assistant** — Gemini grounded strictly in real published packages + FAQ, rate-limited, key server-side
 - **Production ready** — CORS from `CLIENT_URL`, helmet, morgan, cached serverless Mongo connection, health route, global 404, central error handler `{ success, message, data | errors }`, zod validation on every write route
 
@@ -62,7 +63,7 @@ npm run dev        # nodemon local server
 npm start          # node index.js
 npm run dev:test   # server against an in-memory MongoDB (port 27017)
 npm run seed       # seed first admin + default categories + demo packages (idempotent)
-npm run test:flows # end-to-end smoke test (86 checks)
+npm run test:flows # end-to-end smoke test (157 checks)
 ```
 
 ## API Endpoints
@@ -137,8 +138,43 @@ Created on: booking accept/reject, every status change, payment success.
 | POST | `/api/users/managers` | admin — promote existing user or authorize a new manager |
 | GET | `/api/users/managers/:id` | admin — detail incl. packages + bookings |
 | GET | `/api/users/customers` | admin — search by name/email |
-| PATCH | `/api/users/:id/role` | admin — customer/manager/admin |
-| PATCH | `/api/users/:id/status` | admin — active/inactive |
+| PATCH | `/api/users/:id/role` | admin — customer/manager/admin (**never your own role**; last-admin protected) |
+| PATCH | `/api/users/:id/status` | admin — active/inactive (**never yourself**; last-admin protected) |
+
+### Admin API (`/api/admin/*`)
+
+Every route: `verifyJWT` (fresh DB status re-check) → `requireRole("admin")` → zod validation on writes → `{ success, message, data }`. Lists are paginated (`{ data, total, page, totalPages }`).
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| GET | `/api/admin/stats` | Platform totals: customers, managers, packages, bookings, completed events, revenue (sum of Paid transactions) |
+| GET | `/api/admin/analytics` | Monthly revenue last 12 months (**zero-filled**), booking status distribution, top-5 popular packages, bookings per manager, completed-awaiting-payment `{ count, data }` |
+| GET | `/api/admin/managers` | List managers — `search` (name/email), `status`, `page`, `limit` |
+| POST | `/api/admin/managers` | Create a manager (Better Auth credential if `password` given) or promote an existing user by email → 409 on duplicate active manager |
+| GET | `/api/admin/managers/:id` | Manager detail: profile + packages + bookings + **revenue** |
+| PATCH | `/api/admin/managers/:id/status` | `{ status: "active" \| "inactive" }` — deactivating **hides their packages from public listings** (restored on reactivate); admin cannot deactivate self |
+| GET | `/api/admin/customers` | List customers — `search`, `status`, `page`, `limit` |
+| GET | `/api/admin/customers/:id` | Customer detail + booking summary (`total`, `byStatus`, `totalSpent`) + recent bookings |
+| PATCH | `/api/admin/users/:id/role` | `{ role: "admin" \| "manager" \| "customer" }` — **cannot change your own role**; demoting the last active admin → 409 |
+| GET | `/api/admin/packages` | All packages (incl. hidden/archived) — `search`, `category`, `managerId`, `visibility`, `page`, `limit` |
+| GET | `/api/admin/packages/:id` | Full package detail incl. menu items (admins can view archived) |
+| PATCH | `/api/admin/packages/:id` | Update package info (shared manager schema) |
+| PATCH | `/api/admin/packages/:id/visibility` | `{ visibility: "published" \| "hidden" }` |
+| PATCH | `/api/admin/packages/:id/featured` | `{ isFeatured: boolean }` |
+| DELETE | `/api/admin/packages/:id` | Hard delete when no bookings; **soft delete (archive)** when bookings exist so history stays intact |
+| GET | `/api/admin/categories` | Categories (writes share `/api/admin/categories` CRUD) |
+| POST | `/api/admin/categories` | Create — unique name → 409 |
+| PATCH | `/api/admin/categories/:id` | Update name/description/image/icon |
+| DELETE | `/api/admin/categories/:id` | **409 when packages still use it** |
+| GET | `/api/admin/bookings` | Bookings — `search` (customer name/email), `managerId`, `customerId`, `eventDate` or `eventDateFrom`/`eventDateTo` range, `paymentStatus`, `status`, `flagged`, `page`, `limit` |
+| GET | `/api/admin/bookings/:id` | Complete detail: booking + customer + manager + transactions |
+| PATCH | `/api/admin/bookings/:id/flag` | `{ flagged: true, reason }` — mark fraudulent/needs review |
+| PATCH | `/api/admin/bookings/:id/resolve` | `{ note? }` — clear a flag (history kept) |
+| PATCH | `/api/admin/bookings/:id/cancel` | `{ reason }` — cancel a **fraudulent Pending/Confirmed** booking (409 otherwise). Admin can **never** mark a booking Paid |
+| GET | `/api/admin/transactions` | Transactions — `status` (`Paid`\|`Pending`\|`Failed`\|`Refunded`), `search` (transactionId/customer), `customerId`, `managerId`, paginated; rows include customer, manager, amount, method, status |
+| GET | `/api/admin/transactions/summary` | `{ totalRevenue, totalTransactions, counts: { Paid, Pending, Failed, Refunded } }` |
+| GET | `/api/admin/transactions/:id` | Full detail incl. booking, customer, manager |
+| GET | `/api/admin/awaiting-payment` | Completed bookings with unpaid balance — paginated `{ data, total, page, totalPages }` with `amountDue` |
 
 ### Analytics
 | Method | Path | Role |
@@ -183,7 +219,7 @@ src/
   middlewares/     verifyJWT, requireRole, ownership, validate (zod), errorHandler
   modules/
     categories/ packages/ bookings/ payments/ users/
-    reviews/ notifications/ analytics/ ai/ contact/
+    reviews/ notifications/ analytics/ ai/ contact/ admin/
       └ routes.js · controller.js · service.js (+ schemas.js)
   utils/           AppError, responses, ensureIndexes
   seed/            seed.js (npm run seed)
@@ -196,7 +232,7 @@ api/index.js       Vercel entrypoint (vercel.json routes all traffic here)
 
 Collections: `user` (Better Auth + `role`, `status`, `phone`, `businessInfo`), `categories`, `packages`, `bookings`, `payments`, `notifications`, `reviews`, `contacts`, `newsletter`.
 
-Indexes (created idempotently at startup): text/regex support on package name, `categoryId`, `pricePerPerson`, `managerId`; bookings by customer/manager/status/paymentStatus/eventDate/packageId; **unique `transactionId`**; **unique sparse `activeBookingKey`** (one live payment per booking); **unique `bookingId` on reviews**; unique category name & newsletter email.
+Indexes (created idempotently at startup): text/regex support on package name, `categoryId`, `pricePerPerson`, `managerId`, `visibility`; bookings by customer/manager/status/paymentStatus/eventDate/packageId + `{ status, paymentStatus }` (admin filters, awaiting-payment) + `flagged`; payments by `customerId`/`managerId`/`status` + `{ status, paidAt }` (monthly revenue window); users by `{ role, status }` / `{ role, createdAt }` (paginated admin lists); **unique `transactionId`**; **unique sparse `activeBookingKey`** (one live payment per booking); **unique `bookingId` on reviews**; unique category name & newsletter email.
 
 ## Testing
 
@@ -204,4 +240,6 @@ Indexes (created idempotently at startup): text/regex support on package name, `
 npm run test:flows
 ```
 
-Boots an in-memory MongoDB + a mock Better Auth JWKS server, signs real RS256 JWTs, and runs 86 assertions across auth, RBAC, ownership isolation, booking totals/status flow, payment guards, admin management, analytics, reviews, notifications, contact and AI validation.
+Boots an in-memory MongoDB + a mock Better Auth JWKS server, signs real RS256 JWTs, and runs 157 assertions across auth, RBAC, ownership isolation, booking totals/status flow, payment guards, admin management, analytics, reviews, notifications, contact, AI validation — plus the full **admin API** (auth matrix: admin 200 / manager 403 / customer 403 / no token 401, self-lockout guards, manager deactivation hiding packages, flag/resolve/fraud-cancel, transaction summary and awaiting-payment).
+
+Manual `curl` smoke checks against a live server confirm the same guarantees: admin token → 200, manager/customer token → 403, no token → 401, and a deactivated manager is blocked immediately (until reactivated).
