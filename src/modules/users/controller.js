@@ -65,7 +65,7 @@ exports.listCustomers = async (req, res, next) => {
 
 exports.changeRole = async (req, res, next) => {
   try {
-    const data = await service.changeRole(req.params.id, req.body.role);
+    const data = await service.changeRole(req.params.id, req.body.role, req.user);
     return ok(res, data, `User role changed to ${req.body.role}`);
   } catch (err) {
     return next(err);
@@ -74,7 +74,7 @@ exports.changeRole = async (req, res, next) => {
 
 exports.changeStatus = async (req, res, next) => {
   try {
-    const data = await service.changeStatus(req.params.id, req.body.status);
+    const data = await service.changeStatus(req.params.id, req.body.status, req.user);
     return ok(res, data, `User status set to ${req.body.status}`);
   } catch (err) {
     return next(err);

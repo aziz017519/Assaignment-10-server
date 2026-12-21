@@ -185,18 +185,25 @@ async function getUserById(id) {
   return doc;
 }
 
-/** Manager detail: profile + their packages + their bookings. */
+/** Manager detail: profile + their packages + their bookings + revenue. */
 async function getManagerDetails(id) {
   const user = await getUserById(id);
   if (user.role !== "manager") throw new AppError("User is not a manager", 400);
 
   const packages = await collection(COLLECTIONS.PACKAGE);
   const bookings = await collection(COLLECTIONS.BOOKING);
+  const payments = await collection(COLLECTIONS.PAYMENT);
 
-  const [pkgDocs, bookingDocs, bookingCount] = await Promise.all([
-    packages.find({ managerId: String(id), deleted: { $ne: true } }).sort({ createdAt: -1 }).toArray(),
-    bookings.find({ managerId: String(id) }).sort({ createdAt: -1 }).limit(20).toArray(),
-    bookings.countDocuments({ managerId: String(id) }),
+  const managerId = String(id);
+  const [pkgDocs, bookingDocs, bookingCount, revenueAgg, txnCount] = await Promise.all([
+    packages.find({ managerId, deleted: { $ne: true } }).sort({ createdAt: -1 }).toArray(),
+    bookings.find({ managerId }).sort({ createdAt: -1 }).limit(20).toArray(),
+    bookings.countDocuments({ managerId }),
+    // Revenue the manager has actually received (verified payments)
+    payments
+      .aggregate([{ $match: { managerId, status: "Succeeded" } }, { $group: { _id: null, total: { $sum: "$amount" } } }])
+      .toArray(),
+    payments.countDocuments({ managerId, status: "Succeeded" }),
   ]);
 
   return {
@@ -204,11 +211,42 @@ async function getManagerDetails(id) {
     packages: pkgDocs.map(({ _id, ...rest }) => ({ id: String(_id), ...rest })),
     recentBookings: bookingDocs.map(({ _id, ...rest }) => ({ id: String(_id), ...rest })),
     totalBookings: bookingCount,
+    revenue: {
+      total: Number((revenueAgg[0]?.total || 0).toFixed(2)),
+      transactions: txnCount,
+    },
   };
 }
 
-async function changeRole(id, role) {
+/**
+ * Count of OTHER active admins — used to prevent locking the platform out
+ * of its own admin access (last-admin protection).
+ */
+async function countOtherActiveAdmins(excludeId) {
   const users = await collection(COLLECTIONS.USER);
+  return users.countDocuments({
+    role: "admin",
+    status: "active",
+    _id: { $ne: toObjectId(excludeId) },
+  });
+}
+
+async function changeRole(id, role, actor = null) {
+  // An admin can never change their own role (self-demote / escalate guard)
+  if (actor && String(actor.id) === String(id)) {
+    throw new AppError("You cannot change your own role.", 403);
+  }
+
+  const users = await collection(COLLECTIONS.USER);
+  const target = await users.findOne({ $or: [{ _id: toObjectId(id) }, { id }] });
+  if (!target) throw new AppError("User not found", 404);
+
+  // Last-admin protection: never demote the final active admin
+  if (target.role === "admin" && role !== "admin") {
+    const others = await countOtherActiveAdmins(target._id);
+    if (others === 0) throw new AppError("Cannot demote the last active admin.", 409);
+  }
+
   const updated = await users.findOneAndUpdate(
     { $or: [{ _id: toObjectId(id) }, { id }] },
     { $set: { role, updatedAt: new Date() } },
@@ -218,14 +256,52 @@ async function changeRole(id, role) {
   return present(updated);
 }
 
-async function changeStatus(id, status) {
+/**
+ * Activate/deactivate a user.
+ * - an admin can never deactivate themselves (last-admin lockout guard)
+ * - deactivating a manager immediately hides their packages from every
+ *   public listing (verifyJWT re-checks status on each request, so the
+ *   manager themselves is blocked right away)
+ * - reactivating restores only the packages hidden by this action
+ */
+async function changeStatus(id, status, actor = null) {
+  if (actor && String(actor.id) === String(id) && status !== "active") {
+    throw new AppError("You cannot deactivate your own account.", 403);
+  }
+
   const users = await collection(COLLECTIONS.USER);
+  const target = await users.findOne({ $or: [{ _id: toObjectId(id) }, { id }] });
+  if (!target) throw new AppError("User not found", 404);
+
+  // Last-admin protection: never deactivate the final active admin
+  if (target.role === "admin" && status !== "active") {
+    const others = await countOtherActiveAdmins(target._id);
+    if (others === 0) throw new AppError("Cannot deactivate the last active admin.", 409);
+  }
+
   const updated = await users.findOneAndUpdate(
     { $or: [{ _id: toObjectId(id) }, { id }] },
     { $set: { status, updatedAt: new Date() } },
     { returnDocument: "after", projection: PUBLIC_PROJECTION }
   );
   if (!updated) throw new AppError("User not found", 404);
+
+  // Manager visibility side-effect on the packages collection
+  if (target.role === "manager") {
+    const packages = await collection(COLLECTIONS.PACKAGE);
+    if (status !== "active") {
+      await packages.updateMany(
+        { managerId: String(target._id), deleted: { $ne: true }, status: "published" },
+        { $set: { status: "hidden", visibility: "hidden", hiddenByAdmin: true, updatedAt: new Date() } }
+      );
+    } else {
+      await packages.updateMany(
+        { managerId: String(target._id), hiddenByAdmin: true },
+        { $set: { status: "published", visibility: "published" }, $unset: { hiddenByAdmin: "" } }
+      );
+    }
+  }
+
   return present(updated);
 }
 

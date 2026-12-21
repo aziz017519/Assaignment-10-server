@@ -20,3 +20,41 @@ exports.analytics = async (req, res, next) => {
     return next(err);
   }
 };
+
+/* ----------------------------- B: managers ------------------------------ */
+
+exports.listManagers = async (req, res, next) => {
+  try {
+    const data = await service.listManagers(req.query);
+    return ok(res, data, "Managers fetched");
+  } catch (err) {
+    return next(err);
+  }
+};
+
+exports.createManager = async (req, res, next) => {
+  try {
+    const { user, promoted } = await service.createManager(req.body);
+    return ok(res, user, promoted ? "User promoted to manager" : "Manager authorized", 201);
+  } catch (err) {
+    return next(err);
+  }
+};
+
+exports.getManagerDetails = async (req, res, next) => {
+  try {
+    const data = await service.getManagerDetails(req.params.id);
+    return ok(res, data, "Manager details fetched");
+  } catch (err) {
+    return next(err);
+  }
+};
+
+exports.setManagerStatus = async (req, res, next) => {
+  try {
+    const data = await service.setManagerStatus(req.params.id, req.body.status, req.user);
+    return ok(res, data, `Manager status set to ${req.body.status}`);
+  } catch (err) {
+    return next(err);
+  }
+};
