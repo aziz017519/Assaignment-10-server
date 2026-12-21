@@ -494,6 +494,269 @@ async function main() {
   r = await call("POST", "/api/ai/chat", { body: { messages: [] } });
   check("AI validation rejects empty messages", r.status === 400);
 
+  /* --------------------------- 17. Admin API ---------------------------- */
+  // Access-control matrix: every admin route must be 200 for admin,
+  // 403 for manager/customer and 401 without a token.
+  const adminReadRoutes = [
+    "/api/admin/stats",
+    "/api/admin/analytics",
+    "/api/admin/managers",
+    "/api/admin/customers",
+    "/api/admin/packages",
+    "/api/admin/bookings",
+    "/api/admin/categories",
+    "/api/admin/transactions",
+    "/api/admin/transactions/summary",
+    "/api/admin/awaiting-payment",
+  ];
+  for (const path of adminReadRoutes) {
+    const a = await call("GET", path, { token: tAdmin });
+    const m = await call("GET", path, { token: tManager });
+    const c = await call("GET", path, { token: tCustomer });
+    const n = await call("GET", path);
+    check(
+      `admin guard GET ${path}`,
+      a.status === 200 && m.status === 403 && c.status === 403 && n.status === 401,
+      `admin=${a.status} manager=${m.status} customer=${c.status} none=${n.status}`
+    );
+  }
+
+  // Write guards (role + auth) before any state changes
+  r = await call("POST", "/api/admin/categories", { token: tManager, body: { name: "Manager Cat" } });
+  check("manager cannot write admin categories", r.status === 403);
+  r = await call("PATCH", `/api/admin/packages/${pkg.id}/featured`, { token: tCustomer, body: { isFeatured: true } });
+  check("customer cannot feature packages", r.status === 403);
+  r = await call("PATCH", `/api/admin/bookings/${booking.id}/flag`, { token: tManager, body: { flagged: true, reason: "not mine" } });
+  check("manager cannot flag bookings", r.status === 403);
+  r = await call("POST", "/api/admin/categories", { body: { name: "No Token Cat" } });
+  check("no token on admin write -> 401", r.status === 401);
+
+  // Settled transaction so list/detail/summary have data
+  const paymentsCol = await collection(COLLECTIONS.PAYMENT);
+  const txnInsert = await paymentsCol.insertOne({
+    transactionId: "TXN-TEST-ADMIN-1",
+    bookingId: String(booking.id),
+    customerId: String(customer._id),
+    managerId: String(manager._id),
+    customerName: "Customer Carl Jr",
+    packageSnapshotName: pkg.name,
+    amount: 1500,
+    currency: "usd",
+    method: "card",
+    status: "Succeeded",
+    paidAt: new Date(),
+    createdAt: new Date(),
+    updatedAt: new Date(),
+  });
+  const txnId = String(txnInsert.insertedId);
+
+  // A. Stats + analytics
+  r = await call("GET", "/api/admin/stats", { token: tAdmin });
+  check(
+    "admin stats totals + revenue",
+    r.status === 200 && r.json.data.bookings >= 2 && r.json.data.completedEvents === 1 && r.json.data.totalRevenue === 1500,
+    JSON.stringify(r.json.data)
+  );
+
+  r = await call("GET", "/api/admin/analytics", { token: tAdmin });
+  const an = r.json.data;
+  check(
+    "admin analytics: 12 zero-filled months, distribution, top5, per-manager, awaiting list",
+    r.status === 200 &&
+      an.monthlyRevenue.length === 12 &&
+      Array.isArray(an.bookingStatusDistribution) &&
+      an.mostPopularPackages.length >= 1 &&
+      an.mostPopularPackages.length <= 5 &&
+      an.bookingsPerManager.length >= 1 &&
+      typeof an.completedAwaitingPayment.count === "number" &&
+      Array.isArray(an.completedAwaitingPayment.data),
+    JSON.stringify({ months: an.monthlyRevenue.length, popular: an.mostPopularPackages.length, perManager: an.bookingsPerManager.length, awaiting: an.completedAwaitingPayment.count })
+  );
+
+  // B. Managers
+  r = await call("GET", "/api/admin/managers?search=Mike&status=active", { token: tAdmin });
+  check("admin managers search + status filter", r.status === 200 && r.json.data.data.length === 1 && r.json.data.data[0].name === "Manager Mike", JSON.stringify(r.json.data).slice(0, 200));
+
+  r = await call("GET", `/api/admin/managers/${manager._id}`, { token: tAdmin });
+  check("admin manager detail: packages + bookings + revenue", r.status === 200 && Array.isArray(r.json.data.packages) && typeof r.json.data.totalBookings === "number" && r.json.data.revenue.total === 1500, JSON.stringify(r.json.data.revenue));
+
+  r = await call("POST", "/api/admin/managers", { token: tAdmin, body: { name: "Admin Made Manager", email: "amm@test.com" } });
+  check("admin creates manager via /api/admin/managers", r.status === 201 && r.json.data.role === "manager", r.json && r.json.message);
+
+  r = await call("POST", "/api/admin/managers", { token: tAdmin, body: { name: "Admin Made Manager", email: "amm@test.com" } });
+  check("duplicate manager email -> 409", r.status === 409);
+
+  // Last-admin protection
+  r = await call("PATCH", `/api/admin/managers/${admin._id}/status`, { token: tAdmin, body: { status: "inactive" } });
+  check("admin cannot deactivate themselves", r.status === 403, r.json.message);
+
+  r = await call("PATCH", `/api/admin/users/${admin._id}/role`, { token: tAdmin, body: { role: "customer" } });
+  check("admin cannot change their own role", r.status === 403, r.json.message);
+
+  r = await call("PATCH", `/api/admin/users/${admin._id}/role`, { token: tManager, body: { role: "admin" } });
+  check("manager cannot use the role endpoint", r.status === 403);
+
+  // Deactivate manager -> blocked immediately + packages hidden publicly
+  r = await call("PATCH", `/api/admin/managers/${manager._id}/status`, { token: tAdmin, body: { status: "inactive" } });
+  check("admin deactivates manager", r.status === 200 && r.json.data.status === "inactive");
+
+  r = await call("GET", "/api/users/profile", { token: tManager });
+  check("deactivated manager blocked immediately", r.status === 403, r.json.message);
+
+  r = await call("GET", "/api/packages?search=deluxe");
+  check("deactivated manager's package hidden from public list", r.status === 200 && !r.json.data.data.some((p) => p.id === pkg.id), `found=${r.json.data.data.length}`);
+
+  r = await call("GET", `/api/packages/${pkg.id}`);
+  check("hidden package detail -> 404 for public", r.status === 404);
+
+  r = await call("PATCH", `/api/admin/managers/${manager._id}/status`, { token: tAdmin, body: { status: "active" } });
+  check("admin reactivates manager", r.status === 200 && r.json.data.status === "active");
+
+  r = await call("GET", "/api/packages?search=deluxe");
+  check("package visible again after reactivation", r.status === 200 && r.json.data.data.some((p) => p.id === pkg.id));
+
+  // C. Customers
+  r = await call("GET", "/api/admin/customers?search=Carl", { token: tAdmin });
+  check("admin customers search", r.status === 200 && r.json.data.data.length === 1);
+
+  r = await call("GET", `/api/admin/customers/${customer._id}`, { token: tAdmin });
+  check("admin customer detail + booking summary", r.status === 200 && typeof r.json.data.bookingSummary.total === "number" && r.json.data.bookingSummary.total >= 2 && Array.isArray(r.json.data.recentBookings), JSON.stringify(r.json.data.bookingSummary));
+
+  // D. Packages
+  r = await call("GET", "/api/admin/packages?search=deluxe&visibility=published", { token: tAdmin });
+  check("admin package list: search + visibility filter", r.status === 200 && r.json.data.data.length === 1);
+
+  r = await call("GET", `/api/admin/packages/${pkg.id}`, { token: tAdmin });
+  check("admin package detail with menu items", r.status === 200 && r.json.data.menuItems.length === 3);
+
+  r = await call("PATCH", `/api/admin/packages/${pkg.id}/featured`, { token: tAdmin, body: { isFeatured: true } });
+  check("admin features a package", r.status === 200 && r.json.data.featured === true);
+
+  r = await call("PATCH", `/api/admin/packages/${pkg.id}/visibility`, { token: tAdmin, body: { visibility: "hidden" } });
+  check("admin hides a package", r.status === 200 && r.json.data.visibility === "hidden" && r.json.data.status === "hidden");
+
+  r = await call("GET", "/api/packages?search=deluxe");
+  check("hidden package excluded from public listing", r.status === 200 && r.json.data.data.length === 0);
+
+  r = await call("PATCH", `/api/admin/packages/${pkg.id}/visibility`, { token: tAdmin, body: { visibility: "published" } });
+  check("admin republishes package", r.status === 200 && r.json.data.visibility === "published");
+
+  r = await call("PATCH", `/api/admin/packages/${pkg.id}`, { token: tAdmin, body: { pricePerPerson: 52 } });
+  check("admin updates package", r.status === 200 && r.json.data.pricePerPerson === 52);
+  await call("PATCH", `/api/admin/packages/${pkg.id}`, { token: tAdmin, body: { pricePerPerson: 50 } });
+
+  // F. Bookings
+  r = await call("GET", "/api/admin/bookings?search=Carl", { token: tAdmin });
+  check("admin booking search by customer", r.status === 200 && r.json.data.data.length >= 2, `total=${r.json.data.total}`);
+
+  const rangeFrom = new Date(Date.now() - 86400000).toISOString().slice(0, 10);
+  const rangeTo = new Date(Date.now() + 30 * 86400000).toISOString().slice(0, 10);
+  r = await call("GET", `/api/admin/bookings?eventDateFrom=${rangeFrom}&eventDateTo=${rangeTo}`, { token: tAdmin });
+  check("admin booking event-date range filter", r.status === 200 && r.json.data.total >= 2, `total=${r.json.data.total}`);
+
+  r = await call("GET", "/api/admin/bookings?eventDateFrom=2020-01-01&eventDateTo=2020-12-31", { token: tAdmin });
+  check("admin booking date range with no matches", r.status === 200 && r.json.data.total === 0);
+
+  r = await call("GET", "/api/admin/bookings?status=Completed&paymentStatus=Unpaid", { token: tAdmin });
+  check("admin booking status + payment filters", r.status === 200 && r.json.data.data.length === 1 && r.json.data.data[0].id === booking.id);
+
+  r = await call("GET", `/api/admin/bookings?managerId=${manager._id}`, { token: tAdmin });
+  check("admin booking manager filter", r.status === 200 && r.json.data.total >= 2 && r.json.data.data.every((b) => b.managerId === String(manager._id)));
+
+  r = await call("GET", `/api/admin/bookings/${booking.id}`, { token: tAdmin });
+  check("admin booking detail with customer/manager/transactions", r.status === 200 && r.json.data.customer && r.json.data.manager && r.json.data.transactions.length === 1, JSON.stringify({ customer: r.json.data.customer.name, manager: r.json.data.manager.name }));
+
+  r = await call("PATCH", `/api/admin/bookings/${booking.id}/flag`, { token: tAdmin, body: { flagged: true, reason: "Suspicious repeated bookings" } });
+  check("admin flags booking", r.status === 200 && r.json.data.flagged === true && r.json.data.flag.reason === "Suspicious repeated bookings");
+
+  r = await call("GET", "/api/admin/bookings?flagged=true", { token: tAdmin });
+  check("admin flagged filter", r.status === 200 && r.json.data.total === 1);
+
+  r = await call("PATCH", `/api/admin/bookings/${booking.id}/resolve`, { token: tAdmin, body: { note: "Verified legitimate customer" } });
+  check("admin resolves flag", r.status === 200 && r.json.data.flagged === false && r.json.data.flag.resolved === true);
+
+  r = await call("GET", "/api/admin/bookings?flagged=false", { token: tAdmin });
+  check("admin unflagged filter", r.status === 200 && r.json.data.data.every((b) => b.flagged !== true));
+
+  // Admin must NEVER be able to mark a booking Paid
+  r = await call("PATCH", `/api/bookings/${booking.id}/status`, { token: tAdmin, body: { status: "Paid" } });
+  check("admin cannot mark a booking Paid", r.status === 400, r.json.message);
+
+  // Fraudulent cancel needs a Pending booking (booking2 is already Cancelled)
+  r = await call("POST", "/api/bookings", {
+    token: tCustomer,
+    body: { packageId: pkg.id, eventType: "Birthday", eventDate: futureDate, location: "9 Mint Lane", guestCount: 25 },
+  });
+  check("setup: pending booking for fraudulent cancel", r.status === 201, r.json && r.json.message);
+  const pendingBooking = r.json.data;
+
+  r = await call("PATCH", `/api/admin/bookings/${pendingBooking.id}/cancel`, { token: tAdmin, body: { reason: "Stolen card pattern detected" } });
+  check("admin cancels fraudulent pending booking", r.status === 200 && r.json.data.status === "Cancelled" && r.json.data.cancellation.reason === "Stolen card pattern detected", JSON.stringify(r.json.data.cancellation));
+
+  r = await call("PATCH", `/api/admin/bookings/${booking2.id}/cancel`, { token: tAdmin, body: { reason: "too late" } });
+  check("cannot fraud-cancel a non-Pending/Confirmed booking", r.status === 409, r.json.message);
+
+  r = await call("PATCH", `/api/admin/bookings/${pendingBooking.id}/flag`, { token: tCustomer, body: { flagged: true, reason: "x" } });
+  check("customer cannot flag bookings", r.status === 403);
+
+  // G. Transactions
+  r = await call("GET", "/api/admin/transactions", { token: tAdmin });
+  check("admin transactions list (enriched)", r.status === 200 && r.json.data.data.length === 1 && r.json.data.data[0].method === "card" && r.json.data.data[0].customer.name.includes("Carl") && r.json.data.data[0].manager.name === "Manager Mike", JSON.stringify(r.json.data.data[0]).slice(0, 300));
+
+  r = await call("GET", "/api/admin/transactions?status=Paid", { token: tAdmin });
+  check("admin transactions status=Paid alias", r.status === 200 && r.json.data.data.length === 1);
+
+  r = await call("GET", "/api/admin/transactions?status=Refunded", { token: tAdmin });
+  check("admin transactions status=Refunded filter", r.status === 200 && r.json.data.data.length === 0);
+
+  r = await call("GET", "/api/admin/transactions?search=TXN-TEST", { token: tAdmin });
+  check("admin transactions search by transactionId", r.status === 200 && r.json.data.data.length === 1);
+
+  r = await call("GET", `/api/admin/transactions/${txnId}`, { token: tAdmin });
+  check("admin transaction detail with booking + parties", r.status === 200 && r.json.data.booking && r.json.data.booking.id === String(booking.id) && r.json.data.customer && r.json.data.manager, JSON.stringify(r.json.data).slice(0, 300));
+
+  r = await call("GET", `/api/admin/transactions/${txnId}`, { token: tCustomer });
+  check("customer cannot use admin transaction route", r.status === 403);
+
+  r = await call("GET", "/api/admin/transactions/summary", { token: tAdmin });
+  check("admin transaction summary", r.status === 200 && r.json.data.totalRevenue === 1500 && r.json.data.counts.Paid === 1 && r.json.data.totalTransactions === 1, JSON.stringify(r.json.data));
+
+  r = await call("GET", "/api/admin/awaiting-payment", { token: tAdmin });
+  check("admin awaiting-payment list", r.status === 200 && r.json.data.total === 1 && r.json.data.data[0].paymentStatusLabel === "Awaiting Payment" && r.json.data.data[0].amountDue === 1500, JSON.stringify(r.json.data).slice(0, 300));
+
+  // E. Categories
+  r = await call("POST", "/api/admin/categories", { token: tAdmin, body: { name: "Popups", description: "Pop-up events" } });
+  check("admin creates category under /api/admin", r.status === 201, JSON.stringify(r.json));
+  const popupsCat = r.json.data;
+
+  r = await call("PATCH", `/api/admin/categories/${popupsCat.id}`, { token: tAdmin, body: { name: "Pop-ups" } });
+  check("admin updates category", r.status === 200 && r.json.data.name === "Pop-ups");
+
+  r = await call("DELETE", `/api/admin/categories/${corporateCat.id}`, { token: tAdmin });
+  check("delete category in use -> 409", r.status === 409, r.json.message);
+
+  r = await call("DELETE", `/api/admin/categories/${popupsCat.id}`, { token: tAdmin });
+  check("admin deletes unused category", r.status === 200);
+
+  r = await call("POST", "/api/admin/categories", { token: tCustomer, body: { name: "Sneaky" } });
+  check("customer cannot create category via admin route", r.status === 403);
+
+  // Package delete: hard when no bookings, soft (archive) when bookings exist
+  r = await call("DELETE", `/api/admin/packages/${pkg2.id}`, { token: tAdmin });
+  check("admin hard-deletes package without bookings", r.status === 200 && r.json.data.softDeleted === false, r.json && r.json.message);
+
+  r = await call("DELETE", `/api/admin/packages/${pkg.id}`, { token: tAdmin });
+  check("admin soft-deletes (archives) package with bookings", r.status === 200 && r.json.data.softDeleted === true, r.json && r.json.message);
+
+  r = await call("GET", `/api/admin/packages/${pkg.id}`, { token: tAdmin });
+  check("admin can still view archived package", r.status === 200 && r.json.data.deleted === true);
+
+  r = await call("GET", `/api/packages/${pkg.id}`);
+  check("archived package hidden from public", r.status === 404);
+
+  r = await call("DELETE", `/api/admin/packages/${pkg.id}`, { token: tAdmin });
+  check("double delete -> 404", r.status === 404);
+
   /* --------------------------- Summary ---------------------------------- */
   const failed = results.filter((x) => !x.ok);
   console.log(`\n${results.length - failed.length}/${results.length} checks passed`);
