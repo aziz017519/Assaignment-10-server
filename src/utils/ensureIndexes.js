@@ -29,6 +29,7 @@ async function ensureIndexes() {
     packages.createIndex({ status: 1, deleted: 1 }),
     packages.createIndex({ managerId: 1, deleted: 1 }),
     packages.createIndex({ featured: 1, status: 1 }),
+    packages.createIndex({ visibility: 1, deleted: 1 }),
 
     // Bookings: ownership + filtering
     bookings.createIndex({ customerId: 1, createdAt: -1 }),
@@ -37,6 +38,9 @@ async function ensureIndexes() {
     bookings.createIndex({ paymentStatus: 1 }),
     bookings.createIndex({ eventDate: 1 }),
     bookings.createIndex({ packageId: 1 }),
+    // Admin list: status + payment filters, awaiting-payment and flag filters
+    bookings.createIndex({ status: 1, paymentStatus: 1 }),
+    bookings.createIndex({ flagged: 1 }),
 
     // Payments: unique transactionId, prevent parallel payments per booking
     // (activeBookingKey exists only while a Pending/Succeeded transaction holds the slot)
@@ -45,6 +49,9 @@ async function ensureIndexes() {
     payments.createIndex({ customerId: 1, createdAt: -1 }),
     payments.createIndex({ status: 1 }),
     payments.createIndex({ stripeSessionId: 1 }, { sparse: true }),
+    // Admin transactions: manager filter + monthly revenue window (status, paidAt)
+    payments.createIndex({ managerId: 1, createdAt: -1 }),
+    payments.createIndex({ status: 1, paidAt: 1 }),
 
     // Notifications
     notifications.createIndex({ userId: 1, read: 1, createdAt: -1 }),
@@ -60,6 +67,8 @@ async function ensureIndexes() {
     // Better Auth user collection extras (email is already unique via Better Auth)
     users.createIndex({ role: 1, status: 1 }),
     users.createIndex({ name: 1 }),
+    // Admin paginated lists: role filter + newest-first sort
+    users.createIndex({ role: 1, createdAt: -1 }),
   ]);
 }
 
