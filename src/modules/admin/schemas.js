@@ -12,6 +12,8 @@ const {
   statusSchema,
   idParamSchema,
 } = require("../users/schemas");
+// Package update body — admin edits share the manager schema
+const { updatePackageSchema } = require("../packages/schemas");
 
 /* ------------------------------- Packages -------------------------------- */
 
@@ -100,6 +102,7 @@ module.exports = {
   statusSchema,
   idParamSchema,
   packageListQuerySchema,
+  updatePackageSchema,
   visibilitySchema,
   featuredSchema,
   bookingListQuerySchema,

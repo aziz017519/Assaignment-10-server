@@ -1,5 +1,6 @@
 const analytics = require("../analytics/service");
 const users = require("../users/service");
+const packages = require("../packages/service");
 
 /* ---------------------------- A: overview ------------------------------- */
 
@@ -48,6 +49,33 @@ async function setUserRole(id, role, actor) {
   return users.changeRole(id, role, actor);
 }
 
+/* ------------------------------ D: packages ----------------------------- */
+
+async function listPackages(query) {
+  return packages.listAllPackages(query);
+}
+
+async function getPackageDetails(id, user) {
+  return packages.getPackageById(id, user);
+}
+
+async function updatePackage(id, user, data) {
+  return packages.updatePackage(id, user, data);
+}
+
+async function setPackageVisibility(id, visibility) {
+  return packages.setVisibility(id, visibility);
+}
+
+async function setPackageFeatured(id, isFeatured) {
+  return packages.setFeatured(id, isFeatured);
+}
+
+/** Soft-deletes (archives) when bookings exist so history stays intact. */
+async function deletePackage(id, user) {
+  return packages.deletePackage(id, user);
+}
+
 module.exports = {
   getStats,
   getAnalytics,
@@ -58,4 +86,10 @@ module.exports = {
   listCustomers,
   getCustomerDetails,
   setUserRole,
+  listPackages,
+  getPackageDetails,
+  updatePackage,
+  setPackageVisibility,
+  setPackageFeatured,
+  deletePackage,
 };

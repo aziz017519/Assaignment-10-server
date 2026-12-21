@@ -87,3 +87,59 @@ exports.changeUserRole = async (req, res, next) => {
     return next(err);
   }
 };
+
+/* ------------------------------ D: packages ----------------------------- */
+
+exports.listPackages = async (req, res, next) => {
+  try {
+    const data = await service.listPackages(req.query);
+    return ok(res, data, "Packages fetched");
+  } catch (err) {
+    return next(err);
+  }
+};
+
+exports.getPackage = async (req, res, next) => {
+  try {
+    const data = await service.getPackageDetails(req.params.id, req.user);
+    return ok(res, data, "Package fetched");
+  } catch (err) {
+    return next(err);
+  }
+};
+
+exports.updatePackage = async (req, res, next) => {
+  try {
+    const data = await service.updatePackage(req.params.id, req.user, req.body);
+    return ok(res, data, "Package updated");
+  } catch (err) {
+    return next(err);
+  }
+};
+
+exports.setPackageVisibility = async (req, res, next) => {
+  try {
+    const data = await service.setPackageVisibility(req.params.id, req.body.visibility);
+    return ok(res, data, `Package visibility set to ${req.body.visibility}`);
+  } catch (err) {
+    return next(err);
+  }
+};
+
+exports.setPackageFeatured = async (req, res, next) => {
+  try {
+    const data = await service.setPackageFeatured(req.params.id, req.body.isFeatured);
+    return ok(res, data, req.body.isFeatured ? "Package featured" : "Package unfeatured");
+  } catch (err) {
+    return next(err);
+  }
+};
+
+exports.removePackage = async (req, res, next) => {
+  try {
+    const result = await service.deletePackage(req.params.id, req.user);
+    return ok(res, result, result.message);
+  } catch (err) {
+    return next(err);
+  }
+};

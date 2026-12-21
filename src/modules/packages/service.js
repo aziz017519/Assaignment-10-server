@@ -224,7 +224,10 @@ async function getPackageById(id, user = null) {
   const doc = await pkgs.findOne({ _id: toObjectId(id) });
 
   const notFound = new AppError("Package not found", 404);
-  if (!doc || doc.deleted) throw notFound;
+  if (!doc) throw notFound;
+  // Archived (soft-deleted) packages stay visible to admins so they can audit
+  // booking history; everyone else gets a 404.
+  if (doc.deleted && user?.role !== "admin") throw notFound;
 
   const isOwner = user && (user.role === "admin" || String(doc.managerId) === String(user.id));
   if (doc.status !== "published" && !isOwner) throw notFound;
@@ -260,6 +263,7 @@ async function listAllPackages(query) {
     filter.name = { $regex: safe, $options: "i" };
   }
   if (query.status) filter.status = query.status;
+  if (query.visibility) filter.visibility = query.visibility;
   if (query.managerId) filter.managerId = String(query.managerId);
   if (query.category) {
     if (ObjectId.isValid(query.category)) filter.categoryId = String(query.category);
@@ -289,6 +293,37 @@ async function getPackagesByIds(ids) {
   return pkgs.find({ _id: { $in: objectIds } }).toArray();
 }
 
+/* ------------------------------ Admin toggles ---------------------------- */
+
+async function requireExistingPackage(id) {
+  const pkgs = await pkgCollection();
+  const doc = await pkgs.findOne({ _id: toObjectId(id) });
+  if (!doc || doc.deleted) throw new AppError("Package not found", 404);
+  return { pkgs, doc };
+}
+
+/** Admin publishes/unpublishes a package (status + visibility stay in sync). */
+async function setVisibility(id, visibility) {
+  const { pkgs } = await requireExistingPackage(id);
+  const updated = await pkgs.findOneAndUpdate(
+    { _id: toObjectId(id) },
+    { $set: { visibility, status: visibility, updatedAt: new Date() } },
+    { returnDocument: "after" }
+  );
+  return present(updated);
+}
+
+/** Admin flags/unflags a package for the public "Featured" section. */
+async function setFeatured(id, isFeatured) {
+  const { pkgs } = await requireExistingPackage(id);
+  const updated = await pkgs.findOneAndUpdate(
+    { _id: toObjectId(id) },
+    { $set: { featured: isFeatured, updatedAt: new Date() } },
+    { returnDocument: "after" }
+  );
+  return present(updated);
+}
+
 module.exports = {
   createPackage,
   updatePackage,
@@ -299,6 +334,8 @@ module.exports = {
   getPackageById,
   listAllPackages,
   getPackagesByIds,
+  setVisibility,
+  setFeatured,
   present,
   toObjectId,
 };

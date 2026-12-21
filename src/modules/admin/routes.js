@@ -9,6 +9,10 @@ const {
   changeRoleSchema,
   statusSchema,
   idParamSchema,
+  packageListQuerySchema,
+  updatePackageSchema,
+  visibilitySchema,
+  featuredSchema,
 } = require("./schemas");
 
 /**
@@ -31,5 +35,13 @@ router.patch("/managers/:id/status", verifyJWT, requireRole("admin"), validate(i
 router.get("/customers", verifyJWT, requireRole("admin"), validate(listQuerySchema, { source: "query" }), controller.listCustomers);
 router.get("/customers/:id", verifyJWT, requireRole("admin"), validate(idParamSchema, { source: "params" }), controller.getCustomerDetails);
 router.patch("/users/:id/role", verifyJWT, requireRole("admin"), validate(idParamSchema, { source: "params" }), validate(changeRoleSchema), controller.changeUserRole);
+
+// D. Packages (search + category/manager/visibility filters, paginated)
+router.get("/packages", verifyJWT, requireRole("admin"), validate(packageListQuerySchema, { source: "query" }), controller.listPackages);
+router.get("/packages/:id", verifyJWT, requireRole("admin"), validate(idParamSchema, { source: "params" }), controller.getPackage);
+router.patch("/packages/:id", verifyJWT, requireRole("admin"), validate(idParamSchema, { source: "params" }), validate(updatePackageSchema), controller.updatePackage);
+router.patch("/packages/:id/visibility", verifyJWT, requireRole("admin"), validate(idParamSchema, { source: "params" }), validate(visibilitySchema), controller.setPackageVisibility);
+router.patch("/packages/:id/featured", verifyJWT, requireRole("admin"), validate(idParamSchema, { source: "params" }), validate(featuredSchema), controller.setPackageFeatured);
+router.delete("/packages/:id", verifyJWT, requireRole("admin"), validate(idParamSchema, { source: "params" }), controller.removePackage);
 
 module.exports = router;
