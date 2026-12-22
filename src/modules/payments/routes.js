@@ -14,8 +14,12 @@ router.post("/create-session", verifyJWT, requireRole("customer"), validate(crea
 // Server-side verification of a checkout session with Stripe
 router.post("/verify-session", verifyJWT, requireRole("customer"), validate(verifySessionSchema), controller.verifySession);
 
-// Payment history: customer=own, manager=own bookings, admin=all (filters)
+// Payment history: customer=own, manager=own bookings, admin=all (filters).
+// "/my" and "/manager" MUST be registered before "/:id" — otherwise they are
+// swallowed by the id route and rejected by idParamSchema (400 "Invalid id").
 router.get("/", verifyJWT, validate(historyQuerySchema, { source: "query" }), controller.history);
+router.get("/my", verifyJWT, validate(historyQuerySchema, { source: "query" }), controller.history);
+router.get("/manager", verifyJWT, validate(historyQuerySchema, { source: "query" }), controller.history);
 router.get("/:id", verifyJWT, validate(idParamSchema, { source: "params" }), controller.getById);
 
 module.exports = router;
