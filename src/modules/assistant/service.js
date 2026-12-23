@@ -236,23 +236,46 @@ function mapGeminiError(err) {
   if (status === 404) {
     return new AppError("The configured AI model is not available (check GEMINI_MODEL).", 502);
   }
+  if (status === 503) {
+    return new AppError("The AI service is temporarily unavailable. Please try again in a moment.", 503);
+  }
 
   console.error("[assistant] Gemini error:", status || name || "unknown", message);
   return new AppError("The AI provider returned an error. Please try again.", 502);
 }
 
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
 async function callGemini({ contents, config }) {
   const { GoogleGenAI } = require("@google/genai");
   const ai = new GoogleGenAI({ apiKey: env.GEMINI_API_KEY });
-  try {
-    return await ai.models.generateContent({
-      model: env.GEMINI_MODEL,
-      contents,
-      config: { ...config, abortSignal: AbortSignal.timeout(GEMINI_TIMEOUT_MS) },
-    });
-  } catch (err) {
-    throw mapGeminiError(err);
+
+  let lastErr;
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    try {
+      return await ai.models.generateContent({
+        model: env.GEMINI_MODEL,
+        contents,
+        config: { ...config, abortSignal: AbortSignal.timeout(GEMINI_TIMEOUT_MS) },
+      });
+    } catch (err) {
+      lastErr = mapGeminiError(err);
+      // Retry once on transient provider failures (503 demand spikes, 502s,
+      // network drops). Never retry timeouts (504) or quota (429).
+      const transient = lastErr.statusCode === 502 || lastErr.statusCode === 503;
+      if (attempt < 2 && transient) {
+        console.warn(
+          "[assistant] transient Gemini error, retrying once:",
+          lastErr.statusCode,
+          redact(err && err.message)
+        );
+        await sleep(1200);
+        continue;
+      }
+      throw lastErr;
+    }
   }
+  throw lastErr;
 }
 
 function buildContents(history, message) {
@@ -271,46 +294,45 @@ function parseJson(text) {
 }
 
 async function extract(message, history, packages) {
-  const response = await callGemini({
-    contents: buildContents(history, message),
-    config: {
-      systemInstruction: buildPhase1Prompt(packages),
-      temperature: 0.2,
-      maxOutputTokens: 1200,
-      responseMimeType: "application/json",
-      responseSchema: EXTRACTION_SCHEMA,
-    },
-  });
+  const config = {
+    systemInstruction: buildPhase1Prompt(packages),
+    temperature: 0.2,
+    maxOutputTokens: 1600,
+    responseMimeType: "application/json",
+    responseSchema: EXTRACTION_SCHEMA,
+  };
 
-  let raw;
-  try {
-    raw = parseJson(response.text);
-  } catch {
-    throw new AppError("The AI provider returned an unexpected response. Please try again.", 502);
+  // One retry if the model returns malformed JSON (transient provider hiccups
+  // are already retried inside callGemini).
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    const response = await callGemini({ contents: buildContents(history, message), config });
+    try {
+      const parsed = extractionSchema.safeParse(parseJson(response.text));
+      if (parsed.success) return parsed.data;
+    } catch {
+      // fall through to retry
+    }
+    if (attempt === 2) {
+      throw new AppError("The AI provider returned an unexpected response. Please try again.", 502);
+    }
   }
-
-  const parsed = extractionSchema.safeParse(raw);
-  if (!parsed.success) {
-    throw new AppError("The AI provider returned an unexpected response. Please try again.", 502);
-  }
-  return parsed.data;
 }
 
 async function compose({ message, history, language, needs, fitting, closest, mode }) {
-  const response = await callGemini({
-    contents: buildContents(history, message),
-    config: {
-      systemInstruction: buildPhase2Prompt({ language, needs, fitting, closest, mode }),
-      temperature: 0.6,
-      maxOutputTokens: 900,
-    },
-  });
+  const config = {
+    systemInstruction: buildPhase2Prompt({ language, needs, fitting, closest, mode }),
+    temperature: 0.6,
+    maxOutputTokens: 2048,
+  };
 
-  const text = String(response.text || "").trim();
-  if (!text) {
-    throw new AppError("The AI provider returned an empty response. Please try again.", 502);
+  // One retry if the model returns an empty reply (e.g. output budget consumed
+  // by thinking during a demand spike).
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    const response = await callGemini({ contents: buildContents(history, message), config });
+    const text = String(response.text || "").trim();
+    if (text) return text;
   }
-  return text;
+  throw new AppError("The AI provider returned an empty response. Please try again.", 502);
 }
 
 /* ------------------------------------------------------------------ */
