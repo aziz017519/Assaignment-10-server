@@ -51,10 +51,16 @@ function errorHandler(err, req, res, next) {
     console.error(`[ERROR] ${req.method} ${req.originalUrl}:`, err);
   }
 
+  // Operational AppErrors (thrown deliberately, user-safe messages) pass their
+  // message through even for 5xx — e.g. "assistant not configured" (503).
+  // Unexpected errors stay masked as "Internal server error".
+  const isOperational = err instanceof AppError && err.isOperational === true;
+  const maskMessage = isServerError && !isOperational;
+
   res.status(statusCode).json({
     success: false,
-    message: isServerError ? "Internal server error" : err.message || "Request failed",
-    errors: isServerError && env.NODE_ENV !== "development" ? null : err.errors || null,
+    message: maskMessage ? "Internal server error" : err.message || "Request failed",
+    errors: maskMessage && env.NODE_ENV !== "development" ? null : err.errors || null,
   });
 }
 

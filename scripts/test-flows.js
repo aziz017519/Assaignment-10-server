@@ -494,6 +494,34 @@ async function main() {
   r = await call("POST", "/api/ai/chat", { body: { messages: [] } });
   check("AI validation rejects empty messages", r.status === 400);
 
+  /* ------------------------- 16b. Assistant ---------------------------- */
+  r = await call("POST", "/api/assistant/chat", { body: { message: "" } });
+  check("assistant rejects empty message", r.status === 400 && r.json.errors.length >= 1, `status ${r.status}`);
+
+  r = await call("POST", "/api/assistant/chat", {
+    body: { message: "hi", history: Array.from({ length: 25 }, () => ({ role: "user", content: "x" })) },
+  });
+  check("assistant rejects history over 20 items", r.status === 400, `status ${r.status}`);
+
+  r = await call("POST", "/api/assistant/chat", { body: { message: "x".repeat(2001) } });
+  check("assistant rejects message over 2000 chars", r.status === 400, `status ${r.status}`);
+
+  r = await call("POST", "/api/assistant/chat", {
+    body: { message: "Birthday party for 80 guests, budget 40,000 BDT" },
+  });
+  check(
+    "assistant chat (200, or a clean provider error when Gemini fails/unconfigured)",
+    [200, 429, 502, 503, 504].includes(r.status),
+    `status ${r.status}: ${r.json && r.json.message}`
+  );
+  if (r.status === 200) {
+    check(
+      "assistant response shape {reply, packages}",
+      typeof r.json.data.reply === "string" && Array.isArray(r.json.data.packages),
+      `keys: ${Object.keys(r.json.data || {}).join(",")}`
+    );
+  }
+
   /* --------------------------- 17. Admin API ---------------------------- */
   // Access-control matrix: every admin route must be 200 for admin,
   // 403 for manager/customer and 401 without a token.
