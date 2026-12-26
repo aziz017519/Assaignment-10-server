@@ -36,3 +36,12 @@ exports.listMine = async (req, res, next) => {
     return next(err);
   }
 };
+
+exports.listForManager = async (req, res, next) => {
+  try {
+    const data = await service.listManagerReviews(req.user.id, req.query);
+    return ok(res, data, "Reviews fetched");
+  } catch (err) {
+    return next(err);
+  }
+};

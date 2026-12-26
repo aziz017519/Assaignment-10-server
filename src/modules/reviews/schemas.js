@@ -18,4 +18,12 @@ const listQuerySchema = z.object({
   limit: z.coerce.number().int().min(1).max(50).optional().default(10),
 });
 
-module.exports = { createReviewSchema, packageParamSchema, idParamSchema, listQuerySchema };
+// Manager dashboard list (GET /reviews/manager): the client requests
+// limit=100, so this route needs its own cap — listQuerySchema maxes out at 50
+// and would reject the dashboard's own query with a 400.
+const managerListQuerySchema = z.object({
+  page: z.coerce.number().int().min(1).optional().default(1),
+  limit: z.coerce.number().int().min(1).max(100).optional().default(100),
+});
+
+module.exports = { createReviewSchema, packageParamSchema, idParamSchema, listQuerySchema, managerListQuerySchema };
