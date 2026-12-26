@@ -93,6 +93,10 @@ async function createCheckoutSession(user, bookingId) {
   const session = await getStripe().checkout.sessions.create({
     mode: "payment",
     payment_method_types: ["card"],
+    // Full URLs built from CLIENT_URL (required by Stripe for mode "payment").
+    // The success page reads ?session_id={CHECKOUT_SESSION_ID} to verify server-side.
+    success_url: `${env.CLIENT_URL}/payment/success?session_id={CHECKOUT_SESSION_ID}`,
+    cancel_url: `${env.CLIENT_URL}/payment/cancel`,
     line_items: [
       {
         quantity: 1,
