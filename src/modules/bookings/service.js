@@ -19,15 +19,57 @@ const TRANSITIONS = {
 
 const EVENT_STATUSES = ["Confirmed", "Preparation", "In Progress", "Completed"];
 
+/**
+ * Payment-status vocabulary returned by the API: "Unpaid" | "Paid" | "Refunded".
+ * Old documents may be missing the field or store a different casing, so it is
+ * normalized on the way out. The list filter still queries the stored value.
+ */
+function normalizePaymentStatus(value) {
+  if (typeof value !== "string" || !value.trim()) return "Unpaid";
+  const v = value.trim().toLowerCase();
+  if (v === "paid") return "Paid";
+  if (v === "refunded") return "Refunded";
+  if (v === "unpaid") return "Unpaid";
+  return value;
+}
+
+/**
+ * The event date is a CALENDAR DAY stored as UTC midnight, not an instant.
+ * Returning the raw ISO string makes `new Date(eventDate)` fall on the
+ * previous day for anyone west of UTC (timezone day shift). A local-midnight
+ * string renders as the same calendar day in every timezone.
+ */
+function toEventDate(value) {
+  if (!value) return "";
+  const d = value instanceof Date ? value : new Date(value);
+  if (Number.isNaN(d.getTime())) return "";
+  return `${d.toISOString().slice(0, 10)}T00:00:00`;
+}
+
 function present(doc) {
   if (!doc) return doc;
-  const { _id, ...rest } = doc;
+  const { _id, packageSnapshot, ...rest } = doc;
+  const paymentStatus = normalizePaymentStatus(rest.paymentStatus);
+  const guests =
+    typeof rest.guestCount === "number"
+      ? rest.guestCount
+      : typeof rest.guests === "number"
+        ? rest.guests
+        : 0;
   return {
     id: String(_id),
     ...rest,
+    // Snapshot kept for the admin detail views; the flat aliases below are
+    // what the booking list/detail cards read (`packageName`, `guests`).
+    packageSnapshot: packageSnapshot || null,
+    packageName: (packageSnapshot && packageSnapshot.name) || rest.packageName || "",
+    guestCount: guests,
+    guests,
+    eventDate: toEventDate(rest.eventDate),
+    paymentStatus,
     // Pay-after-service model: show "Awaiting Payment" instead of "Unpaid" once completed
     paymentStatusLabel:
-      rest.status === "Completed" && rest.paymentStatus === "Unpaid" ? "Awaiting Payment" : rest.paymentStatus,
+      rest.status === "Completed" && paymentStatus === "Unpaid" ? "Awaiting Payment" : paymentStatus,
   };
 }
 
@@ -125,7 +167,8 @@ async function getBookingById(id, user) {
   const doc = await bookings.findOne({ _id: toObjectId(id) });
   if (!doc) throw new AppError("Booking not found", 404);
   assertAccess(doc, user);
-  return doc;
+  const [hydrated] = await hydrateBookings([doc]);
+  return hydrated;
 }
 
 /** Ownership enforcement: customer sees own, manager sees own packages' bookings, admin sees all. */
@@ -146,6 +189,71 @@ function assertAccess(doc, user) {
   throw new AppError("You do not have access to this booking.", 403);
 }
 
+/**
+ * READ-ONLY backfill for the response only — nothing is written to the DB.
+ * Older bookings can be missing `packageSnapshot`, `totalAmount` or
+ * `guestCount`. Those are rebuilt from the live package document and the
+ * total is always (re)computed server-side as pricePerPerson × guests.
+ */
+async function hydrateBookings(docs) {
+  if (!docs || !docs.length) return docs || [];
+
+  const needs = (d) =>
+    !d.packageSnapshot || typeof d.totalAmount !== "number" || typeof d.guestCount !== "number";
+  if (!docs.some(needs)) return docs;
+
+  const ids = [...new Set(docs.filter(needs).map((d) => String(d.packageId || "")))].filter((id) =>
+    ObjectId.isValid(id)
+  );
+  const packages = await collection(COLLECTIONS.PACKAGE);
+  const live = ids.length
+    ? await packages.find({ _id: { $in: ids.map((id) => new ObjectId(id)) } }).toArray()
+    : [];
+  const byId = new Map(live.map((p) => [String(p._id), p]));
+
+  return docs.map((d) => {
+    if (!needs(d)) return d;
+
+    const pkg = byId.get(String(d.packageId));
+    const packageSnapshot =
+      d.packageSnapshot ||
+      (pkg
+        ? {
+            name: pkg.name,
+            pricePerPerson: pkg.pricePerPerson,
+            minGuests: pkg.minGuests,
+            categoryName: pkg.categoryName || "",
+            menuItems: (pkg.menuItems || []).map((m) => ({ ...m })),
+            image: pkg.image || "",
+          }
+        : null);
+
+    const price = Number(
+      (packageSnapshot && packageSnapshot.pricePerPerson) || (pkg && pkg.pricePerPerson) || 0
+    );
+
+    let guestCount =
+      typeof d.guestCount === "number"
+        ? d.guestCount
+        : typeof d.guests === "number"
+          ? d.guests
+          : null;
+    if (guestCount === null && price > 0 && typeof d.totalAmount === "number") {
+      guestCount = Math.round(d.totalAmount / price); // recover guests from a stored total
+    }
+    if (!Number.isFinite(guestCount) || guestCount < 0) guestCount = 0;
+
+    const totalAmount =
+      typeof d.totalAmount === "number"
+        ? d.totalAmount
+        : price > 0
+          ? Number((price * guestCount).toFixed(2)) // recomputed server-side
+          : 0;
+
+    return { ...d, packageSnapshot, guestCount, totalAmount };
+  });
+}
+
 async function listBookings(user, query) {
   const bookings = await collection(COLLECTIONS.BOOKING);
   const filter = buildFilter(user, query);
@@ -157,7 +265,8 @@ async function listBookings(user, query) {
     bookings.countDocuments(filter),
   ]);
 
-  return { data: data.map(present), total, page, totalPages: Math.max(1, Math.ceil(total / limit)) };
+  const docs = await hydrateBookings(data);
+  return { data: docs.map(present), total, page, totalPages: Math.max(1, Math.ceil(total / limit)) };
 }
 
 function buildFilter(user, query) {
@@ -209,7 +318,8 @@ async function listEvents(user, query = {}) {
     bookings.find(filter).sort({ eventDate: 1 }).skip((page - 1) * limit).limit(limit).toArray(),
     bookings.countDocuments(filter),
   ]);
-  return { data: data.map(present), total, page, totalPages: Math.max(1, Math.ceil(total / limit)) };
+  const docs = await hydrateBookings(data);
+  return { data: docs.map(present), total, page, totalPages: Math.max(1, Math.ceil(total / limit)) };
 }
 
 /* ------------------------------ Status flow ----------------------------- */
@@ -389,8 +499,9 @@ async function cancelFraudulent(id, user, reason) {
 /** Admin booking detail: full booking + customer + manager + transactions. */
 async function getBookingDetails(id) {
   const bookings = await collection(COLLECTIONS.BOOKING);
-  const doc = await bookings.findOne({ _id: toObjectId(id) });
-  if (!doc) throw new AppError("Booking not found", 404);
+  const found = await bookings.findOne({ _id: toObjectId(id) });
+  if (!found) throw new AppError("Booking not found", 404);
+  const [doc] = await hydrateBookings([found]);
 
   const users = await collection(COLLECTIONS.USER);
   const payments = await collection(COLLECTIONS.PAYMENT);
@@ -432,6 +543,8 @@ module.exports = {
   assertAccess,
   createNotification,
   present,
+  hydrateBookings,
+  toEventDate,
   toObjectId,
   TRANSITIONS,
   EVENT_STATUSES,

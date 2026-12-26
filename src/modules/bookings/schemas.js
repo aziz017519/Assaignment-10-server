@@ -36,7 +36,7 @@ const reportSchema = z.object({
 const listQuerySchema = z.object({
   search: z.string().trim().max(120).optional(),
   status: z.enum(["Pending", "Confirmed", "Rejected", "Cancelled", "Preparation", "In Progress", "Completed"]).optional(),
-  paymentStatus: z.enum(["Unpaid", "Paid"]).optional(),
+  paymentStatus: z.enum(["Unpaid", "Paid", "Refunded"]).optional(),
   managerId: objectId.optional(),
   eventDate: z.string().refine((v) => !Number.isNaN(Date.parse(v)), { message: "eventDate must be a valid date" }).optional(),
   page: z.coerce.number().int().min(1).optional().default(1),

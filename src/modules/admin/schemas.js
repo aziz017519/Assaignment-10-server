@@ -44,7 +44,7 @@ const bookingListQuerySchema = z.object({
   status: z
     .enum(["Pending", "Confirmed", "Rejected", "Cancelled", "Preparation", "In Progress", "Completed"])
     .optional(),
-  paymentStatus: z.enum(["Unpaid", "Paid"]).optional(),
+  paymentStatus: z.enum(["Unpaid", "Paid", "Refunded"]).optional(),
   managerId: objectId.optional(),
   customerId: objectId.optional(),
   eventDate: z

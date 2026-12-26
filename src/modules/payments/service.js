@@ -3,7 +3,7 @@ const { ObjectId } = require("mongodb");
 const env = require("../../config/env");
 const { collection, COLLECTIONS } = require("../../config/db");
 const AppError = require("../../utils/AppError");
-const { createNotification } = require("../bookings/service");
+const { createNotification, toEventDate } = require("../bookings/service");
 
 let stripe = null;
 function getStripe() {
@@ -370,7 +370,7 @@ async function getPaymentDetail(user, id) {
           status: booking.status,
           paymentStatus: booking.paymentStatus,
           eventType: booking.eventType,
-          eventDate: booking.eventDate,
+          eventDate: toEventDate(booking.eventDate),
           guestCount: booking.guestCount,
           totalAmount: booking.totalAmount,
           packageName: booking.packageSnapshot?.name || "",
@@ -428,7 +428,7 @@ async function listAwaitingPayment(query = {}) {
     packageId: b.packageId,
     packageName: b.packageSnapshot?.name || "",
     eventType: b.eventType || "",
-    eventDate: b.eventDate,
+    eventDate: toEventDate(b.eventDate),
     guestCount: b.guestCount,
     amountDue: b.totalAmount,
     status: b.status,
