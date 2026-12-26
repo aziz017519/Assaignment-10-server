@@ -3,7 +3,8 @@ const env = require("../../config/env");
 const { collection, COLLECTIONS } = require("../../config/db");
 const AppError = require("../../utils/AppError");
 
-const GEMINI_TIMEOUT_MS = 20000;
+// const GEMINI_TIMEOUT_MS = 20000;
+const GEMINI_TIMEOUT_MS = 45000;
 const MAX_CARDS = 6;
 const MAX_CLOSEST = 3;
 const MAX_MENTIONED_CARDS = 3;
@@ -218,6 +219,11 @@ function mapGeminiError(err) {
   const message = redact(err && err.message);
   const status = err && typeof err.status === "number" ? Number(err.status) : 0;
 
+  // Log EVERY provider failure (key redacted) — quota (429), auth (401),
+  // bad model (404) and timeouts previously surfaced only as user-facing
+  // copy with nothing in the server log to diagnose from.
+  console.error("[assistant] Gemini error:", status || name || "unknown", message);
+
   if (name === "TimeoutError" || name === "AbortError" || /abort|timeout/i.test(message)) {
     return new AppError("The AI service timed out. Please try again.", 504);
   }
@@ -240,7 +246,6 @@ function mapGeminiError(err) {
     return new AppError("The AI service is temporarily unavailable. Please try again in a moment.", 503);
   }
 
-  console.error("[assistant] Gemini error:", status || name || "unknown", message);
   return new AppError("The AI provider returned an error. Please try again.", 502);
 }
 
@@ -298,6 +303,10 @@ async function extract(message, history, packages) {
     systemInstruction: buildPhase1Prompt(packages),
     temperature: 0.2,
     maxOutputTokens: 1600,
+    // Thinking tokens count against maxOutputTokens; with a tight JSON budget
+    // they could truncate the response. Probe (scripts/probe-gemini.js)
+    // confirms this model accepts thinkingBudget: 0.
+    thinkingConfig: { thinkingBudget: 0 },
     responseMimeType: "application/json",
     responseSchema: EXTRACTION_SCHEMA,
   };
@@ -323,6 +332,9 @@ async function compose({ message, history, language, needs, fitting, closest, mo
     systemInstruction: buildPhase2Prompt({ language, needs, fitting, closest, mode }),
     temperature: 0.6,
     maxOutputTokens: 2048,
+    // Thinking tokens spent against maxOutputTokens truncated replies mid-word
+    // (e.g. "...total: 36000 B"). Probe confirms thinkingBudget: 0 is accepted.
+    thinkingConfig: { thinkingBudget: 0 },
   };
 
   // One retry if the model returns an empty reply (e.g. output budget consumed

@@ -23,7 +23,8 @@ function createApp() {
     cors({
       origin: (origin, callback) => {
         // Allow same-origin/no-origin requests (curl, server-to-server, webhooks)
-        if (!origin || origin === env.CLIENT_URL) return callback(null, true);
+        // and every origin listed in CLIENT_URL (comma-separated, see env.js).
+        if (!origin || env.ALLOWED_ORIGINS.includes(origin)) return callback(null, true);
         return callback(new Error(`CORS not allowed for origin: ${origin}`));
       },
       credentials: true,
